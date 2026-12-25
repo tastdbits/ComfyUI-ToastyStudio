@@ -4,7 +4,7 @@ ToastyStudio reads the model lists registered with ComfyUI, including extra mode
 
 ## Setup
 
-Create `~/.config/toastystudio/settings.json` in the home folder of the account running ComfyUI. Alternatively, set the environment variable `TOASTYSTUDIO_CONFIG` to the full path of a JSON file. Restart ComfyUI after editing it. All sibling nodes share this file.
+Create `~/.config/toastystudio/settings.json` in the home folder of the account running ComfyUI. Alternatively, set the environment variable `TOASTYSTUDIO_CONFIG` to the full path of a JSON file. Restart ComfyUI after editing it. All 16 nodes share this file.
 
 Use only the fields you need. Replace the example names with entries from the corresponding ComfyUI loader menus. Use forward slashes for subfolders.
 
@@ -42,5 +42,3 @@ Use only the fields you need. Replace the example names with entries from the co
 ## Existing workflows
 
 Installing a node leaves the built-in Save Image and other extensions' saver settings alone by default. To add folder selectors to supported savers and route unclassified relative saves under General, install Save or OutputPath and set the top-level JSON field `"extend_savers": true`. This affects other workflows on the same server. Remove that field and restart to disable the integration.
-
-Install sibling packages from the same release. If their runtime versions differ, update all installed ToastyStudio packages together and restart ComfyUI.

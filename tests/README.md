@@ -1,0 +1,12 @@
+# Offline checks
+
+Run these commands from the repository root with Python 3.11+ and Node.js 24. They use temporary settings, sample inputs and simulated ComfyUI services. The last command passes menu definitions to the frontend checks.
+
+```sh
+python -B tests/check_nodes.py
+python -B tests/check_settings.py
+python -B tests/check_krea.py
+python -B tests/check_canvas_changes.py | node --experimental-vm-modules tests/check_canvas.mjs
+```
+
+The settings check deliberately supplies invalid JSON to verify fallback behavior. A warning is expected.

@@ -1,0 +1,10 @@
+[project]
+name = "comfyui-toastystudio"
+version = "1.0.0"
+description = "Sixteen ComfyUI nodes for prompt design, sampling, checkpoint comparisons and image output"
+readme = "README.md"
+license = "GPL-3.0-only"
+
+[project.urls]
+Repository = "https://github.com/tastdbits/ComfyUI-ToastyStudio"
+Issues = "https://github.com/tastdbits/ComfyUI-ToastyStudio/issues"
