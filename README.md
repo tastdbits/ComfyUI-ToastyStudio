@@ -2,7 +2,7 @@
 
 ToastyStudio is a collection of 16 individually installable [ComfyUI](https://github.com/Comfy-Org/ComfyUI) nodes. Start with a prompt, compare models under the same conditions, or save a render with the settings that produced it.
 
-[Node directory](#node-directory) · [Installation](#installation) · [Settings](CONFIGURATION.md) · [Report a suite issue](https://github.com/tastdbits/ComfyUI-ToastyStudio/issues)
+[Node directory](#node-directory) · [Installation](#installation) · [Settings](CONFIGURATION.md) · [Release board](https://github.com/users/tastdbits/projects/1/views/2) · [Report a suite issue](https://github.com/tastdbits/ComfyUI-ToastyStudio/issues)
 
 ## Where to start
 
