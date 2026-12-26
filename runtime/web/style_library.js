@@ -75,7 +75,7 @@ function preview(node){
     node.onExecuted=function(data){
         executed?.apply(this,arguments);
         const selected=data?.selected_style?.[0];
-        if(selected&&style.value!=="Bypass"&&style.value!=="As written"&&node.widgets.find(w=>w.name==="randomize")?.value){
+        if(selected&&style.value!=="Bypass"&&style.value!=="As written"&&node.widgets.some(w=>["randomize","randomize_all"].includes(w.name)&&w.value)){
             style.value=selected;
             refresh();
         }
@@ -171,36 +171,6 @@ function browse(node) {
     }).catch(()=>{count.textContent="Could not open the local Krea 2 catalog."});
 }
 
-async function pickStyle(node,all){
-    const field=name=>node.widgets.find(w=>w.name===name);
-    const style=field("style"),category=field("category"),repeat=field("randomize");
-    const warn=detail=>app.extensionManager?.toast?.add({severity:"warn",summary:"Krea 2 Style Library",detail,life:4500});
-    if(node.inputs?.some(i=>i.link!=null && ["style","randomize",...(all?[]:["category"])].includes(i.name)))
-        return warn("Disconnect the linked style controls to choose a style here.");
-    let styles;
-    try{[{styles}]=await loadCatalog();}
-    catch{return warn("Check the local Krea 2 catalog and refresh ComfyUI.");}
-    const group=category?.value??allCategories;
-    const pool=styles.filter(s=>all||group===allCategories||s.categories.includes(group));
-    if(!pool.length)return warn("No styles in this category.");
-    const others=pool.filter(s=>s.name!==style.value);
-    const choices=others.length?others:pool;
-    const selected=choices[Math.floor(Math.random()*choices.length)].name;
-    node.graph?.beforeChange?.();
-    try{
-        // Buttons pin a single choice. Keep the filter for the next category draw.
-        if(repeat?.value){
-            repeat.value=false;
-            repeat.callback?.call(repeat,false,app.canvas,node);
-        }
-        style.value=selected;
-        style.callback?.call(style,selected,app.canvas,node);
-    }finally{
-        node.graph?.afterChange?.();
-        node.setDirtyCanvas?.(true,true);
-    }
-}
-
 function button(node,title,callback) {
     const w=node.addWidget("button",title,null,callback,{serialize:false});
     w.serialize=false;
@@ -216,8 +186,23 @@ app.registerExtension({
     },
     nodeCreated(node) {
         if(key(node)==="XStudioKreaLibrary"){
-            button(node,"Randomize Category",()=>pickStyle(node,false));
-            button(node,"Randomize All",()=>pickStyle(node,true));
+            // Keep the legacy category key and widget positions for saved graphs.
+            for(const [name,label,other] of [["randomize","Randomize Category","randomize_all"],["randomize_all","Randomize All","randomize"]]){
+                const w=node.widgets.find(w=>w.name===name);
+                if(!w)continue;
+                w.label=label;
+                w.options={...w.options,on:"true",off:"false"};
+                const previous=w.callback;
+                w.callback=function(value,...args){
+                    const result=previous?.call(this,value,...args);
+                    const peer=node.widgets.find(item=>item.name===other);
+                    if(value===true&&peer?.value&&!node.inputs?.some(i=>i.name===other&&i.link!=null)){
+                        peer.value=false;
+                        peer.callback?.call(peer,false,...args);
+                    }
+                    return result;
+                };
+            }
             preview(node);
             button(node,"Browse styles…",()=>browse(node));
         }

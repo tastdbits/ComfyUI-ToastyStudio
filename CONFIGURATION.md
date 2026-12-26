@@ -37,6 +37,7 @@ Use only the fields you need. Replace the example names with entries from the co
 
 - Local Ollama runs only when selected. Set the top-level `ollama_model` to an installed model name and optionally set `ollama_port` (default 11434). Requests stay on loopback. Without a configured model, the prompt tools fall back to their local rules.
 - Set `wildcards` or `krea_catalog` to a directory. Relative paths resolve beside the settings file. The defaults are `wildcards` and `libraries/t2i-krea-2-style-library` under ComfyUI.
+- To try a wildcard, create `color.txt` in the wildcard directory. Put `blue` and `gold` on separate lines, refresh node definitions and enter `A boat with a __color__ sail` in Idea. The picker lists text files directly in this directory. It also lists compatible cached keys from Impact Pack when available. Local text files take precedence over matching keys.
 - Edit the output path widget to customize folders. Use `{model}` and `{date}` for automatic substitution.
 
 ## Existing workflows

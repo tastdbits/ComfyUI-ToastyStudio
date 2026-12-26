@@ -19,6 +19,7 @@ def prepare_final_prompt(payload):
         if fields.get('mode') == FINAL_MODE:
             final.add(str(key))
             fields.pop('directions', None)
+        if fields.get('mode') == FINAL_MODE or fields.get('wildcard_mode') in ('fixed', 'reproduce'):
             fields.pop('converted_idea', None)
             fields.pop('tags_input', None)
     if final:

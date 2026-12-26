@@ -97,6 +97,7 @@ function composed({detail}){
     if(!info||detail.workflow_id&&detail.workflow_id!==app.graph?.id)return;
     const idea=app.graph?.getNodeById(detail.display_node??detail.node);
     if(kind(idea)!=="XStudioPrompt")return;
+    idea.studioPopulate?.(detail.output.studio_populated?.[0]);
     if(detail.prompt_id){
         submitted.set(jobKey(detail.prompt_id,idea),info);
         while(submitted.size>64)submitted.delete(submitted.keys().next().value);

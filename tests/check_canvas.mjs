@@ -16,7 +16,9 @@ const api={fetchApi:async url=>({ok:true,json:async()=>url.includes("create-defa
 const context=vm.createContext({app,api,console,window:{addEventListener(){},setInterval(){}},requestAnimationFrame(){},document:{addEventListener(){},createElement(){return {style:{},append(){},setAttribute(){},addEventListener(){},removeAttribute(){}}}},setTimeout(){},clearTimeout(){}});
 const deps={};
 for(const key of ["app","api"])deps[key]=new vm.SourceTextModule("export const "+key+"=globalThis."+key,{context});
-for(const file of ["directions","style_library","checkpoint_sweep","create_defaults"]){
+const listeners={};
+api.addEventListener=(type,fn)=>{listeners[type]=fn};
+for(const file of ["directions","style_library","checkpoint_sweep","create_defaults","resolution"]){
     const mod=new vm.SourceTextModule(fs.readFileSync(web+"/"+file+".js","utf8"),{context});
     await mod.link(spec=>deps[spec.split("/").pop().split(".")[0]]);await mod.evaluate();
 }
@@ -37,17 +39,89 @@ assert.equal(lib.widgets_values[0],"Bypass");
 assert.equal(g.links[0][4],fields.indexOf("weather"));assert.equal(g.links[1].target_slot,fields.indexOf("weather"));
 fields.forEach((k,i)=>assert.equal(dir.widgets_values[i],k==="style"?"Bypass":k+"-value"));
 const widgets=obj=>Object.entries(obj).map(([name,value])=>({name,value,options:{}}));
-function addWidget(type,name,value,callback){const w={type,name,value,callback};this.widgets.push(w);return w;}
+function addWidget(type,name,value,callback,options={}){const w={type,name,value,callback,options};this.widgets.push(w);return w;}
 const w=(node,key)=>node.widgets.find(w=>w.name===key);
-const krea={type:lib.type,graph,widgets:widgets({style:"Alpha",randomize:true,category:"Art"}),addWidget,addDOMWidget(){return {}}};
+const krea={type:lib.type,graph,widgets:widgets({style:"Alpha",randomize:true,category:"Art",randomize_all:false}),addWidget,addDOMWidget(){return {}}};
 mod("StyleLibraries").nodeCreated(krea);
-await w(krea,"Randomize Category").callback();
-assert.equal(w(krea,"style").value,"Beta");assert.equal(w(krea,"randomize").value,false);
-vm.runInContext("Math.random=()=>0.99",context);
-await w(krea,"Randomize All").callback();
+const category=w(krea,"randomize"),all=w(krea,"randomize_all");
+assert.equal(category.label,"Randomize Category");assert.equal(all.label,"Randomize All");
+krea.onExecuted({selected_style:["Beta"]});
+assert.equal(w(krea,"style").value,"Beta");assert.equal(category.value,true);
+all.value=true;all.callback(true);
+assert.equal(category.value,false);
+krea.onExecuted({selected_style:["Gamma"]});
 assert.equal(w(krea,"style").value,"Gamma");assert.equal(w(krea,"category").value,"Art");
+category.value=true;category.callback(true);assert.equal(all.value,false);
+krea.inputs=[{name:"randomize",link:1}];
+all.value=true;all.callback(true);assert.equal(category.value,true);
 w(krea,"style").value="Bypass";w(krea,"randomize").value=true;
 krea.onExecuted({selected_style:["Beta"]});assert.equal(w(krea,"style").value,"Bypass");
+
+const size=mod("ResolutionReadout");
+size.beforeRegisterNodeDef(null,{name:"XStudioResolution",input:{optional:{
+    multiple_of:[[],{studio_grids:{"Qwen 2.1":[32,32]}}]}}});
+const legacy={type:"XStudioResolution",widgets_values:["Source aspect","1:1",1,512,512],
+    outputs:[{},{},{name:"resolution",links:[17]}]};
+const previous={nodes:[legacy,{type:"PreviewAny",title:"width × height"}],links:[[17,1,2,2,0,"STRING"]]};
+for(let i=0;i<2;i++)size.beforeConfigureGraph(previous);
+assert.deepEqual(legacy.widgets_values,["Source aspect","1:1",1,512,512,"Auto"]);
+assert.equal(previous.nodes.length,2);assert.deepEqual(legacy.outputs[2].links,[17]);
+let readout;
+const source={type:"EmptyImage",inputs:[],widgets:widgets({width:820,height:652})};
+const res={type:legacy.type,inputs:[{name:"family",link:null},{name:"reference",link:1}],
+    outputs:[{},{},{name:"resolution",links:[]}],removeOutput(i){this.outputs.splice(i,1)},
+    widgets:widgets({size_mode:"Source size",multiple_of:"8",width:820,height:652}),
+    getInputNode:i=>i===1?source:{type:"XStudioPrompt",widgets:widgets({family:"Qwen 2.1"})},
+    addDOMWidget(_name,_type,el){readout=el;return {}}};
+size.nodeCreated(res);
+assert.equal(res.outputs.length,2);
+assert.equal(res.inputs[0].label,"basemodel");assert.equal(res.inputs[0].name,"family");
+assert.match(readout.textContent,/816 × 656/);
+res.inputs[0].link=2;res.onDrawForeground();assert.match(readout.textContent,/832 × 640/);
+w(res,"size_mode").value="Width + height";res.onDrawForeground();
+assert.match(readout.textContent,/multiples of 32/);
+graph.getNodeById=()=>res;
+listeners.executed({detail:{output:{studio_size:["Measured"]}}});
+assert.equal(readout.textContent,"Measured");
+const save={type:"XStudioSave",inputs:[{name:"record",link:4}]};
+size.nodeCreated(save);assert.equal(save.inputs[0].label,"metadata");assert.equal(save.inputs[0].name,"record");
+
+// The picker and readout must work without third-party extensions.
+function moduleFor(spec){
+    const key=spec.split("/").pop().split(".")[0];
+    return deps[key]??=new vm.SourceTextModule(fs.readFileSync(web+"/"+key+".js","utf8"),{context,identifier:key});
+}
+const library=moduleFor("idea_library");
+await library.link(moduleFor);
+await library.evaluate();
+const {wildcardControls,updateWildcards}=deps.idea_wildcards.namespace;
+let migrated;
+const idea={mode:0,outputs:[{links:[3]}],widgets:widgets({family:"Test",idea:"A boat",seed:17,
+    mode:"Auto",wildcard_mode:"populate",populated_text:""}),addWidget,configure:g=>{migrated=g.widgets_values},setDirtyCanvas(){}};
+const warnings=[];
+wildcardControls(idea,m=>warnings.push(m));
+idea.configure({widgets_values:["Test","A boat",17,"fixed","Auto","Balanced","Detailed","","","Seeded","rain"]});
+assert.deepEqual(Array.from(migrated),["Test","A boat","","populate",17,"fixed","Auto","Balanced","Detailed","","","Seeded","rain"]);
+const choose=w(idea,"Select to add Wildcard"),behavior=w(idea,"wildcard_mode"),text=w(idea,"populated_text");
+assert.equal(choose.serialize,false);assert.equal(choose.options.values.length,0);
+updateWildcards({input:{optional:{wildcard_mode:[[],{studio_wildcards:["__color__"]}]}}});
+choose.callback("__color__");assert.equal(w(idea,"idea").value,"A boat, __color__");
+idea.studioPopulate("A boat, blue");assert.equal(text.value,"A boat, blue");assert.equal(text.serializeValue(),"");
+behavior.value="fixed";behavior.callback();idea.studioPopulate("A boat, green");
+assert.equal(text.serializeValue(),"A boat, blue");choose.callback("__color__");assert.equal(warnings.length,1);
+behavior.afterQueued();assert.equal(behavior.value,"fixed");
+behavior.value="reproduce";behavior.afterQueued();assert.equal(behavior.value,"populate");
+w(idea,"mode").value="Final prompt";choose.callback("__color__");assert.equal(warnings.length,2);
+const {capture,restore}=deps.idea_settings.namespace;
+Object.assign(idea,{graph,inputs:[],getOutputNodes:()=>[]});
+w(idea,"mode").value="Auto";behavior.value="fixed";
+const favorite=capture(idea);
+assert.equal(favorite.setup.populated_text,"A boat, blue");
+behavior.value="populate";text.value="";
+await restore(idea,favorite,true,{});
+assert.equal(behavior.value,"fixed");assert.equal(text.value,"A boat, blue");
+await restore(idea,{idea:"Another boat",setup:{family:"Test"}},true,{});
+assert.equal(behavior.value,"populate");assert.equal(text.value,"");
 const sweep={type:"XStudioCheckpointSweep",graph,mode:0,widgets:widgets({base_folder:"folder",checkpoint:"a",mode:"Incremental"}),properties:{},outputs:[{links:[1]}],addWidget};
 const lora={type:"LoraLoaderModelOnly",inputs:[{name:"model",link:1}],getInputNode:()=>sweep};
 const render={type:"XStudioCanvasRender",graph,mode:0,widgets:widgets({sampler_name:"bad",scheduler:"bad",steps:1,cfg:0}),inputs:[{name:"model",link:2}],getInputNode:()=>lora};
@@ -72,4 +146,4 @@ sweep.properties.stop_after_folder=true;queued=[];await app.queuePrompt(0,6);
 assert.deepEqual(queued,["a","b"]);assert.equal(queueSettings.mode,"instant-idle");assert.equal(w(render,"cfg").value,7);
 mode.value="Fixed";w(render,"steps").value=44;submit=()=>{mode.beforeQueued();mode.afterQueued()};
 await app.queuePrompt(0,1);assert.equal(w(render,"steps").value,44);
-console.log("Passed Krea picks, legacy workflow links, Run and Run (Instant) batches, randomized/incremental, connected CFG, folder stop and fixed controls.");
+console.log("Passed Krea toggles, wildcard controls, resolution readout, legacy links, Run and Run (Instant) batches, connected CFG and folder stop.");

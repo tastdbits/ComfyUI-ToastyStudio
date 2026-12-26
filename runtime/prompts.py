@@ -1,7 +1,7 @@
 """Seeded art direction. Only the explicit Local mode contacts loopback Ollama."""
 from pathlib import Path
 from .settings import ollama as ollama_settings, directory
-import random, json, http.client, re, math, hashlib
+import random, json, http.client, re, math, hashlib, sys
 from .direction import choose,DIRECTIONS,LABELS
 try:
     import folder_paths
@@ -57,16 +57,74 @@ GUIDE={
 'MiniMax H3 Image':'Describe one still moment with a clear foreground and background.',
 'Illustrious':'Use short comma-separated tags in subject-first order.','NoobAI':'Use concise attribute tags grouped by subject and scene.',
 'Pony':'Use short comma-separated subject and scene tags.'}
+def automatic_grid(family):
+ if not family:return 8
+ return 32 if 'Klein' in family or family in ('Krea 2','MiniMax H3 Image','Qwen 2.1') else 16
 def dimensions(family,ratio,mp,step=None):
  a,b=map(int,ratio.split(':'))
- if step is None:step=32 if 'Klein' in family or family in ('Krea 2','MiniMax H3 Image','Qwen 2.1') else 16
+ if step is None:step=automatic_grid(family)
  w=math.sqrt(mp*1000000*a/b); return tuple(max(step,round(x/step)*step) for x in (w,w*b/a))
-def wildcard(name,rng,fallback,stack=()):
- if len(stack)>=5 or name in stack or not re.fullmatch(r'[a-zA-Z0-9_ -]{1,80}',name):raise ValueError('Invalid or recursive wildcard '+name)
- root=directory('wildcards',BASE/'wildcards').resolve();p=(root/(name+'.txt')).resolve()
- if p.parent!=root or not p.is_file() or p.stat().st_size>1024*1024:
-  if fallback:return fallback
+WILDCARD_KEY = re.compile(r'[a-zA-Z0-9_,/ -]{1,192}')
+
+
+def valid_key(name):
+ return bool(WILDCARD_KEY.fullmatch(name)) and all(name.split('/')) and '__' not in name
+
+
+def impact_cache():
+ # Impact Pack is optional. Only use a compatible, already registered module.
+ module=sys.modules.get('impact.wildcards')
+ if all(callable(getattr(module,k,None)) for k in ('get_wildcard_list','get_wildcard_value','process')):
+  return module
+
+
+def wildcard_tokens():
+ """Offer only usable tokens, never filesystem paths or list contents."""
+ root=directory('wildcards',BASE/'wildcards')
+ tokens=set()
+ try:
+  for path in root.glob('*.txt'):
+   name=path.stem
+   if (len(name)<=80 and ',' not in name and valid_key(name) and not path.is_symlink()
+       and path.is_file() and path.stat().st_size<=1024*1024):
+    tokens.add(f'__{name}__')
+ except OSError:
+  pass
+ impact=impact_cache()
+ if impact:
+  tokens.update(t for t in impact.get_wildcard_list() if isinstance(t,str) and
+                t.startswith('__') and t.endswith('__') and valid_key(t[2:-2]))
+ return sorted(tokens,key=str.casefold)
+
+
+def impact_wildcard(name,rng):
+ # Only resolve exact keys from Impact's cache. Folder names never become file paths.
+ impact=impact_cache()
+ token=f'__{name}__'
+ if impact is None or token not in impact.get_wildcard_list():
   raise ValueError('Missing wildcard '+name)
+ values=impact.get_wildcard_value(name)
+ if not values:raise ValueError('Empty wildcard '+name)
+ # Impact's token matcher excludes commas even though some YAML keys contain them.
+ text=rng.choice(values) if ',' in name else token
+ state=random.getstate()
+ try:
+  value=impact.process(text,seed=rng.getrandbits(63)).strip()
+ finally:
+  random.setstate(state)
+ if not value or '__' in value:raise ValueError('Could not expand wildcard '+name)
+ return value
+
+def wildcard(name,rng,fallback,stack=()):
+ if len(stack)>=5 or name in stack or not valid_key(name):
+  raise ValueError('Invalid or recursive wildcard '+name)
+ if '/' in name or ',' in name or len(name)>80:return impact_wildcard(name,rng)
+ root=directory('wildcards',BASE/'wildcards').resolve();p=(root/(name+'.txt')).resolve()
+ if p.parent!=root or (p.is_file() and p.stat().st_size>1024*1024):
+  raise ValueError('Invalid wildcard '+name)
+ if not p.is_file():
+  if fallback:return fallback
+  return impact_wildcard(name,rng)
  lines=[x.strip() for x in p.read_text('utf-8-sig',errors='replace').splitlines() if x.strip() and not x.strip().startswith(('#','//')) and len(x)<320]
  if not lines:
   if fallback:return fallback
@@ -88,7 +146,7 @@ def expand(text,rng,stack=()):
   if inserted>MAX_WILDCARD_CHARS:
    raise ValueError(f'Wildcards added {inserted:,} characters (limit {MAX_WILDCARD_CHARS:,}). Use fewer or shorter wildcard entries.')
   return value
- out=re.sub(r'__([a-zA-Z0-9_ -]+?)__',substitute,text)
+ out=re.sub(r'__([a-zA-Z0-9_,/ -]+?)__',substitute,text)
  if '__' in out:raise ValueError('Check wildcard spelling. Enter a list name between two pairs of underscores.')
  return out
 def local_phrases(instr,data,fields,seed,*,context=2048,limit=144,temperature=.66):
@@ -200,18 +258,45 @@ def extended_tags(parts,library,avoid,rand):
   if choices:result.append(rand('tags-'+key).choice(choices))
  return result
 
-def compose(family,idea,seed,style='As written',mode='Auto',variation='Balanced',length='Detailed',place='',light='',palette='',keep='',avoid='',engine='Seeded',**kw):
+def _result(family,seed,prompt,avoid,notes):
+ if family in ['Krea 2','ZImageTurbo','Flux 2 Klein 9B','Flux 1D','Flux 1 Kontext','Qwen 2.1','MiniMax H3 Image']:notes.append('CFG 1 may ignore negatives. Put important constraints in Keep.')
+ if len(prompt)>1900:notes.insert(0,f'Long draft · {len(prompt):,} characters')
+ return prompt,avoid.strip(),f"{family} | {seed} | "+' | '.join(notes)
+
+def _selected_text(idea,keep,style,library,position,place,light,palette,active,tags):
+ # Do not normalize punctuation, capitalization or line breaks in the user's text.
+ # A style name is literal here. The longer MEDIA descriptions include lighting.
+ parts=[idea,keep,place,*active.values(),light,palette]
+ descriptor=library or (style if style!='As written' else '')
+ if descriptor:
+  if position=='before prompt' or (library and position!='after prompt'):
+   parts.insert(0,descriptor)
+  else:parts.append(descriptor)
+ prompt=parts[0]
+ for value in parts[1:]:
+  if not value:continue
+  separator=' ' if prompt.rstrip().endswith(('.',',','!','?',':',';')) else (', ' if tags else '. ')
+  prompt+=separator+value
+ return prompt
+
+def compose(family,idea,seed,style='As written',mode='Auto',variation='Subtle',length='Detailed',place='',light='',palette='',keep='',avoid='',engine='Seeded',**kw):
  if family not in FAMILIES or not idea.strip():raise ValueError('Choose a family and write one subject or one edit.')
  def rand(key):return random.Random(str(seed)+'/'+key)
  def fill(v,k):
-  try:return expand(v.strip(),rand(k))
+  try:return expand(v if k=='idea' else v.strip(),rand(k))
   except ValueError as error:
    field='Idea' if k=='idea' else 'Locks & details / '+k.title()
    raise ValueError(field+' — '+str(error)) from None
- idea=fill(idea,'idea').strip(' .');keep=fill(keep,'keep');edit=mode=='Edit' or family in EDIT
- if not idea:raise ValueError('Write a subject or a change before composing.')
+ # Freeze only the Idea expansion. Art direction and the other fields keep their own seed streams.
+ if kw.get('wildcard_mode','populate')=='populate':
+  idea=fill(idea,'idea')
+  if kw.get('_expanded') is not None:kw['_expanded'].append(idea)
+ if not idea.strip():raise ValueError('Write a subject or a change before composing.')
+ keep=fill(keep,'keep');edit=mode=='Edit' or family in EDIT
  place,light,palette=[fill(v,k) for v,k in [(place,'place'),(light,'light'),(palette,'palette')]]
- active=choose(seed,kw.get('directions') or {},avoid,kw.get('canvas_menus'))
+ directions=kw.get('directions') or {}
+ generate=directions.get('auto_details')=='Generate'
+ active=choose(seed,directions,avoid,kw.get('canvas_menus'))
  library=kw.get('style_prompt','').strip()
  resolved=kw.get('resolved_direction')
  if kw.get('canvas_menus'):
@@ -226,17 +311,32 @@ def compose(family,idea,seed,style='As written',mode='Auto',variation='Balanced'
  place=place or active.pop('environment','');light=light or active.pop('lighting','');palette=palette or active.pop('color','')
  for key in ['environment','lighting','color']:active.pop(key,None)
  custom=kw.get('detail','').strip()
- if '__wardrobe__' in custom:custom=fill(custom,'detail')
+ if '__' in custom:custom=fill(custom,'detail')
  if custom:active['detail']=custom
- traits=[(LABELS.get(k,k.title())+' — '+v if k in ('scene','character','pose','expression','clothing_male','clothing_female','format') else v) for k,v in active.items()]
  rich=length!='Compact'; tight=variation=='Subtle'; wide=variation=='Explore'
  if library:style='As written'
  if style=='Surprise me':style=rand('medium').choice(STYLES[1:-1])
  if resolved is not None:
+  if generate:resolved['auto_details']='Generate'
   if library or style!='As written':resolved['style']=library or style
   if custom:resolved['detail']=custom
  tag_output=family in TAGS or family=='Anima' and mode=='Tags'
+ notes=[' · '.join(LABELS.get(k,k.title())+' = '+v for k,v in active.items())]if active else []
+ # All modes, including tag and edit families, follow the words supplied.
+ # Only Art Direction can explicitly opt into the generative composer below.
+ if not generate:
+  prompt=_selected_text(idea,keep,style,library,position,place,light,palette,active,tag_output)
+  if library:notes.append('Library style')
+  if position and (library or style!='As written'):notes.append('Style '+position)
+  if avoid and any(re.search(r'(?<!\w)'+re.escape(v.strip())+r'(?!\w)',prompt,re.I) for v in avoid.split(',') if v.strip()):
+   notes.append('Review avoid list against your locked text')
+  notes.append('Seeded')
+  return _result(family,seed,prompt,avoid,notes)
+
+ idea=idea.strip().strip(' .')
+ if not idea:raise ValueError('Write a subject or a change before composing.')
  # Leave the normal composition order intact until a position is explicitly chosen.
+ traits=[(LABELS.get(k,k.title())+' — '+v if k in ('scene','character','pose','expression','clothing_male','clothing_female','format') else v) for k,v in active.items()]
  positioned=''
  if position in ('before prompt','after prompt') and not library and style!='As written':
   positioned=style if tag_output else MEDIA.get(style,style)
@@ -256,7 +356,6 @@ def compose(family,idea,seed,style='As written',mode='Auto',variation='Balanced'
   elif not palette and fixed_color and wide and not re.search('monochrome|black and white|gr[ae]yscale',anchor,re.I):palette='subdued surrounding tones that preserve the specified colors'
   if palette and re.search('monochrome|gr[ae]yscale',palette,re.I) and 'monochrome' not in locked.lower() and 'grayscale' not in locked.lower() and 'greyscale' not in locked.lower() and style=='Manga color':palette='clean, separated local colors'
  scene_bits=[x for x in [place,light,palette] if x]
- notes=[' · '.join(LABELS.get(k,k.title())+' = '+v for k,v in active.items())]if active else []
  extra=[]
  if engine=='Local Ollama' and rich:
   try:extra=ollama(idea,family,seed,[keep,style]+scene_bits,avoid,edit);notes.append('Ollama local')
@@ -317,6 +416,4 @@ def compose(family,idea,seed,style='As written',mode='Auto',variation='Balanced'
   if conflict(prompt):
    if family in TAGS or family=='Anima' and mode=='Tags':prompt=', '.join(s for s in prompt.split(', ') if not conflict(s))
    else:prompt=' '.join(s for s in re.split(r'(?<=\.)\s+',prompt) if not conflict(s))
- if family in ['Krea 2','ZImageTurbo','Flux 2 Klein 9B','Flux 1D','Flux 1 Kontext','Qwen 2.1','MiniMax H3 Image']:notes.append('CFG 1 may ignore negatives. Put important constraints in Keep.')
- if len(prompt)>1900:notes.insert(0,f'Long draft · {len(prompt):,} characters')
- return prompt,avoid.strip(),f"{family} | {seed} | "+' | '.join(notes)
+ return _result(family,seed,prompt,avoid,notes)

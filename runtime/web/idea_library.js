@@ -1,5 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { wildcardControls, updateWildcards } from "./idea_wildcards.js";
 import { installHistory } from "./idea_history.js";
 import { installDrop, readImage } from "./idea_import.js";
 import { capture, capturePreview, previewFor, finalMode, loras, renders, restore, widget } from "./idea_settings.js";
@@ -126,7 +127,8 @@ function setupKey(setup){
     if(!setup)return "";
     // Inactive alternatives retained on the canvas don't change a render.
     return JSON.stringify({...setup,adapters:loras(setup).map(row=>
-        [row.name,row.strength,row.strength_clip,row.trigger_text??null])});
+        [row.name,row.strength,row.strength_clip,row.trigger_text??null])},
+        (key,v)=>key==="auto_details"&&v==="Bypass"?undefined:v);
 }
 function match(node,frame){
     const current={idea:nodeValue(node,"idea"),negative:nodeValue(node,"negative_prompt")};
@@ -202,8 +204,14 @@ function updateNegative(node){
 function labelModel(node){
     const family=widget(node,"family");
     if(family)family.label="Base model";
-    const port=node.outputs?.find(o=>o.name==="family");
-    if(port)port.label=port.localized_name="Base model";
+    const mode=widget(node,"mode");
+    if(mode)mode.label="idea_mode";
+    const port=node.outputs?.[3];
+    if(port&&["family","basemodel"].includes(port.name)){
+        port.name=port.label=port.localized_name="basemodel";
+    }
+    const input=node.inputs?.find(i=>i.name==="mode");
+    if(input)input.label=input.localized_name="idea_mode";
 }
 function decorate(node){
     labelModel(node);
@@ -238,6 +246,7 @@ function decorate(node){
         {serialize:false,hideOnZoom:false,margin:5,getMinHeight:()=>43,getMaxHeight:()=>43});
     bar.serialize=false;
     bar.computeSize=width=>[width,43];
+    wildcardControls(node, message);
     panels.set(node,{favorite});
     for(const key of ["family","mode","idea","negative_prompt"]){
         const w=widget(node,key);
@@ -260,12 +269,14 @@ app.registerExtension({
         if(data.name==="XStudioCheckpointSweep")folders=data.input.required.base_folder[1].studio_folders;
         if(data.name!==type)return;
         installed=true;
+        updateWildcards(data);
         data.display_name="Studio • Idea";
         const options=data.input.optional?.negative_prompt?.[1];
         negativeModels=options?.studio_negative_models??[];
         noNegative=options?.studio_zero_negative??[];
     },
     refreshComboInNodes(defs){
+        updateWildcards(defs?.XStudioPrompt);
         folders=defs?.XStudioCheckpointSweep?.input?.required?.base_folder?.[1]?.studio_folders??folders;
     },
     beforeConfigureGraph(graph){

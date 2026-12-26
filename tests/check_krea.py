@@ -1,5 +1,5 @@
 """Regression tests for the Krea prompt and preview using a temporary catalog."""
-import asyncio, json, sys, tempfile, types
+import asyncio, json, math, sys, tempfile, types
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from unittest.mock import patch
@@ -30,6 +30,14 @@ with tempfile.TemporaryDirectory() as tmp:
         request=types.SimpleNamespace(match_info={"asset":"data/styles.json"})
         preview=asyncio.run(next(iter(routes.values()))(request))
         node=krea.KreaLibrary()
+        assert node.run("Bypass",randomize_all=True)==("","")
+        assert math.isnan(node.IS_CHANGED("Studio",randomize_all=True))
+        assert node.IS_CHANGED("Bypass",randomize_all=True)=="Bypass"
+        with patch.object(krea.random,"choice",side_effect=lambda choices:choices[0]):
+            for category_toggle in (True, False):
+                result=node.run("Studio",category_toggle,"Studio",randomize_all=True)
+                assert result["result"][1]==rows[0][0]
+                assert result["ui"]["selected_style"]==[rows[0][0]]
         assert node.run("As written")==("","")
         for item,(name,_,expected) in zip(preview["styles"],rows,strict=True):
             assert node.run(name)==(expected,name)

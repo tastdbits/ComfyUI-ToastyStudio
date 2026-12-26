@@ -1,16 +1,22 @@
 """Canvas-only controls. Desktop and older workflows keep their recipe inputs."""
 from . import (PRESETS, RATIOS, MAX_CFG, MAX_STEPS, Render, dimensions, info,
                ATTENTION_WIDGET, apply_attention, resolve_attention, seed, weights)
+from .prompts import automatic_grid
 
 
-def checked_size(family, width, height):
+def minimum_grid(family):
     if family not in PRESETS:
-        raise ValueError('Choose a supported Studio model family.')
+        raise ValueError('Choose a supported Studio base model.')
     step = 16
     if PRESETS[family][2] in ('checkpoint','krea2','flux'):
         step = 8
     elif family in ('Qwen 2.1','MiniMax H3 Image'):
         step = 32
+    return step
+
+
+def checked_size(family, width, height):
+    step = minimum_grid(family)
     if width % step or height % step:
         raise ValueError(f'Use width and height divisible by {step} for {family}, or choose Aspect + MP.')
     if not (64 <= width <= 4096 and 64 <= height <= 4096 and width * height < 4500000):
@@ -19,31 +25,55 @@ def checked_size(family, width, height):
 
 
 class Resolution:
+    HAS_INTERMEDIATE_OUTPUT = True
     CATEGORY = 'ToastyStudio'
-    FUNCTION = 'run'
+    FUNCTION = 'execute'
+    # The text stays at index 2 for existing consumers. New canvases use the inline readout.
     RETURN_TYPES = ('INT','INT','STRING')
     RETURN_NAMES = ('width','height','resolution')
 
     @classmethod
     def INPUT_TYPES(cls):
-        side = ('INT',dict(default=1024,min=64,max=4096,step=8,tooltip='Used in Width + height mode.'))
+        side = ('INT',dict(default=1024,min=1,max=16384,step=1,tooltip='Exact pixels in Width + height. Studio validates the selected model grid.'))
+        grids = {name:[minimum_grid(name),automatic_grid(name)] for name in PRESETS}
         return {'required':dict(
-            family=('STRING',{'forceInput':True}),
-            size_mode=(['Aspect + MP','Width + height','Source aspect'],),
+            size_mode=(['Aspect + MP','Width + height','Source aspect','Source size'],dict(
+                tooltip='Source aspect preserves proportions at the target MP. Source size uses the image dimensions, aligned to the selected pixel grid.')),
             aspect=(RATIOS,),
-            megapixels=('FLOAT',dict(default=1.,min=.25,max=4.,step=.05,round=.01)),
+            megapixels=('FLOAT',dict(default=1.,min=.01,max=64.,step=.05,round=.01)),
             width=side, height=side),
-            'optional':dict(reference=('IMAGE',))}
+            'optional':dict(
+                family=('STRING',dict(forceInput=True,tooltip='Connect basemodel from Idea for Studio sizing rules. Leave empty for general use.')),
+                reference=('IMAGE',dict(tooltip='Connect an IMAGE for Source aspect or Source size. This measures the image. To edit it, also connect it to Render.')),
+                multiple_of=(['Auto','1','8','16','32','64'],dict(default='Auto',studio_grids=grids,
+                    tooltip='Auto uses the connected base model. Without one, automatic ratios use 8 px and exact sizes keep every pixel. Studio minimums still apply.')))}
 
-    def run(self,family,size_mode,aspect,megapixels,width,height,reference=None):
-        if size_mode == 'Source aspect':
+    def execute(self, **inputs):
+        result = self.run(**inputs)
+        return {'ui':{'studio_size':[result[2]]},'result':result}
+
+    def run(self,family=None,size_mode='Aspect + MP',aspect='1:1',megapixels=1.,width=1024,height=1024,
+            reference=None,multiple_of='Auto'):
+        automatic = size_mode in ('Aspect + MP','Source aspect')
+        minimum = minimum_grid(family) if family else 1
+        step = automatic_grid(family) if automatic else minimum
+        if multiple_of != 'Auto':
+            step = max(minimum, int(multiple_of))
+        if size_mode in ('Source aspect','Source size'):
             if reference is None:
-                raise ValueError('Source aspect needs a connected reference image. Choose Aspect + MP for text to image.')
-            aspect = f'{reference.shape[2]}:{reference.shape[1]}'
-        if size_mode != 'Width + height':
-            # Use the same automatic grid as the desktop. Qwen 2.1 also rounds its references to 32.
-            width,height = dimensions(family,aspect,megapixels)
-        checked_size(family,width,height)
+                raise ValueError(f'{size_mode} needs a connected reference image.')
+            height,width = map(int,reference.shape[1:3])
+            aspect = f'{width}:{height}'
+        if automatic:
+            width,height = dimensions(family,aspect,megapixels,step)
+        elif size_mode == 'Source size':
+            width,height = (max(step,round(x/step)*step) for x in (width,height))
+        elif width % step or height % step:
+            raise ValueError(f'Use dimensions divisible by {step}, or change multiple_of.')
+        if family:
+            checked_size(family,width,height)
+        elif not (1 <= width <= 16384 and 1 <= height <= 16384):
+            raise ValueError('Use sides from 1 to 16384 px.')
         return width,height,f'{width} × {height} px  ·  {width*height/1e6:.2f} MP'
 
 
@@ -110,7 +140,7 @@ def canvas_recipe(family,graph,uid):
         if r['model'] not in known[family][0]:
             other=next((f for f,(models,_) in known.items() if r['model'] in models),None)
             if other:
-                raise ValueError(f'This loader selects {other}. Match the Prompt family and loaders or choose {other} under By family.')
+                raise ValueError(f'This loader selects {other}. Match the Idea base model and loaders or choose {other} under By family.')
     return r
 
 
@@ -133,7 +163,7 @@ class CanvasRender:
             sampler_name=(list(KSampler.SAMPLERS),),
             scheduler=(list(dict.fromkeys([*KSampler.SCHEDULERS,'flux2'])),{'tooltip':'flux2 is the native Flux 2 schedule for Klein only.'}),
             attention=ATTENTION_WIDGET),
-            'optional':dict(reference=('IMAGE',)),
+            'optional':dict(reference=('IMAGE',dict(tooltip='Connect an IMAGE for editing with a supported base model.'))),
             'hidden':dict(extra_pnginfo='EXTRA_PNGINFO',prompt='PROMPT',unique_id='UNIQUE_ID')}
 
     def run(self,model,clip,vae,family,positive,negative,width,height,seed,steps,cfg,

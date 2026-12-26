@@ -153,7 +153,7 @@ async function submit(render,compose,count){
         if(render.graph!==app.graph||activeWorkflow()!==owner||!r)throw Error("Open the workflow and enable Render first.");
         const ideaId=r.family?.[0],idea=g[ideaId];
         if(idea?.class_type!=="XStudioPrompt"||typeof idea.inputs.family!=="string")
-            throw Error("Connect Idea to the Render family input.");
+            throw Error("Connect basemodel on Idea to basemodel on Render.");
         const find=link=>Object.keys(g).find(id=>g[id].class_type==="PreviewAny"&&linked(g[id].inputs.source,link));
         let pos=find(r.positive);
         // A direct Render wire can bypass the optional trigger node. Preview that exact wire.
@@ -179,6 +179,9 @@ async function submit(render,compose,count){
             if(Object.values(preview).some(n=>["XStudioSave","XStudioCanvasRender","UNETLoader","CheckpointLoaderSimple","XStudioCheckpointSweep"].includes(n.class_type)))
                 throw Error("This preview depends on a model. Use the standard Studio prompt connections.");
             const id=await enqueue(owner,preview,workflow);
+            // This text-only queue bypasses ComfyUI's standard afterQueued widget hook.
+            if(idea.inputs.wildcard_mode==="reproduce"&&app.graph===render.graph)
+                render.graph?.getNodeById(ideaId)?.studioWildcardQueued?.();
             panel.preview(null,"Waiting for preview…");
             const results=await waitForText(render,id,pos,neg);
             if(render.graph!==app.graph||activeWorkflow()!==owner||app.graph.getNodeById(render.id)!==render)

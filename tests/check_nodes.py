@@ -24,11 +24,13 @@ def register(path):
 
 class FakeGGUF:
     FUNCTION='load'
+    RETURN_TYPES=('MODEL',)
+    model=NS(model=object())
     @classmethod
     def INPUT_TYPES(cls):
-        return {'required':{'unet_name':(['models/light.gguf'],)}}
+        return {'required':{'unet_name':(['models/light.gguf','Krea 2/nested/demo.gguf'],)}}
     def load(self,unet_name):
-        return (unet_name,)
+        return (self.model,)
 
 
 class Capture:
@@ -101,7 +103,33 @@ with tempfile.TemporaryDirectory() as tmp:
                 size=t.Size().run(family,ratio,mp)
                 assert size==t.Resolution().run(family,'Aspect + MP',ratio,mp,0,0)[:2]
     with rejects('reference image'): t.Resolution().run('Pony','Source aspect','1:1',1,0,0)
-    assert t.CheckpointSweep().run('models','models/light.gguf','Fixed')==('models/light.gguf',)
+    res=t.Resolution()
+    ref=NS(shape=(1,652,820,3))
+    assert res.run(size_mode='Source size',reference=ref)[:2]==(820,652)
+    # Round half-grid values to the nearest even grid index, like the canvas.
+    aligned=res.execute(size_mode='Source size',reference=ref,multiple_of='8')
+    assert aligned['result'][:2]==(816,656)
+    assert aligned['ui']['studio_size']==[aligned['result'][2]]
+    assert res.run(size_mode='Source aspect',reference=ref)[:2]==t.dimensions(None,'820:652',1,8)
+    assert res.run(size_mode='Width + height',width=6001,height=512)[:2]==(6001,512)
+    assert res.run('Qwen 2.1','Source size',reference=ref,multiple_of='1')[:2]==(832,640)
+    with rejects('divisible by 32'): res.run('Qwen 2.1','Width + height',width=820)
+    with rejects('4.5 MP'): res.run('Pony','Width + height',width=4096,height=2048)
+    with rejects('16384'): res.run(size_mode='Source size',reference=NS(shape=(1,1,20000,3)))
+    def load_gguf():
+        return t.CheckpointSweep().run('models','models/light.gguf','Fixed')
+    assert load_gguf()[0] is FakeGGUF.model
+    assert t.create_defaults.catalog()['models']['Krea 2/nested/demo.gguf']['family']=='Krea 2'
+    other=NS(model=object())
+    with patch.object(FakeGGUF,'RETURN_TYPES',('AUX','MODEL')), patch.object(
+            FakeGGUF,'load',return_value={'ui':other,'result':(other,[FakeGGUF.model])}):
+        assert load_gguf()==(FakeGGUF.model,)
+    with patch.object(FakeGGUF,'load',return_value=NS(result=([FakeGGUF.model,FakeGGUF.model],))):
+        assert load_gguf()==(FakeGGUF.model,)
+    with patch.object(FakeGGUF,'load',return_value={'ui':other,'result':(None,)}):
+        with rejects('0 distinct models'):load_gguf()
+    with patch.object(FakeGGUF,'load',return_value=([FakeGGUF.model,other],)):
+        with rejects('2 distinct models'):load_gguf()
     assert t.CheckpointSweep().run('Anima','Anima/basic','Fixed')==('Anima/basic',)
     with rejects('Choose a model'):t.CheckpointSweep().run('Anima','missing','Fixed')
     args=('Pony','Preset','photo','Auto')

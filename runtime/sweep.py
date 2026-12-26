@@ -23,7 +23,46 @@ def load_diffusion(name):
         loader = nodes.NODE_CLASS_MAPPINGS.get("UnetLoaderGGUF")
         if not loader:
             raise ValueError("Install ComfyUI-GGUF to load this diffusion model.")
-        return getattr(loader(), loader.FUNCTION)(unet_name=name)
+        output = getattr(loader(), loader.FUNCTION)(unet_name=name)
+        # Use the registered output position before inspecting auxiliary data.
+        types = getattr(loader, "RETURN_TYPES", ()) or ()
+        slots = [i for i, t in enumerate(types) if t == "MODEL"]
+        seen = set()
+        found = {}
+        trace = []
+
+        def visit(value, depth=0, declared=False):
+            if depth > 10 or id(value) in seen:
+                return
+            seen.add(id(value))
+            if len(trace) < 20:
+                trace.append(f"{depth}:{type(value).__name__}")
+            if isinstance(value, dict):
+                if "result" in value:
+                    visit(value["result"], depth+1, declared)
+                else:
+                    for key, item in value.items():
+                        if key not in ("ui", "expand"):
+                            visit(item, depth+1)
+            elif isinstance(value, (tuple, list)):
+                if declared and len(slots) == 1 and len(value) == len(types):
+                    visit(value[slots[0]], depth+1)
+                else:
+                    for item in value:
+                        visit(item, depth+1)
+            elif hasattr(value, "model") or callable(getattr(value, "clone", None)) and callable(getattr(value, "get_model_object", None)):
+                found[id(value)] = value
+            elif hasattr(value, "result"):
+                visit(value.result, depth+1, declared)
+            elif hasattr(value, "args") and type(value).__name__ == "NodeOutput":
+                visit(value.args, depth+1, declared)
+
+        visit(output, declared=True)
+        if len(found) != 1:
+            raise ValueError(f"UnetLoaderGGUF ({loader.__module__}.{loader.__name__}) "
+                             f"declared {types}, found {len(found)} distinct models for {name}. "
+                             f"Nested types (depth:type): {trace}")
+        return (next(iter(found.values())),)
     return nodes.UNETLoader().load_unet(name, "default")
 
 

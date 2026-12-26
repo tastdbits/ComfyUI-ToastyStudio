@@ -159,17 +159,21 @@ function upgrade(graph) {
     }
 }
 // Labels are display-only. Keep every serialized value and prompt input unchanged.
-// The running backend may still be using the earlier composer until restart.
-let expandedModes=false;
+// Use the connected Art Direction setting to describe the three legacy controls.
+let explicitDetails=false;
 const editFamilies=new Set(["Flux 1 Kontext","Qwen 2509","Qwen 2511","MOSS Image Edit"]);
 function promptHelp(node, name, value) {
+    if(explicitDetails){
+        const slot=node.inputs?.findIndex(input=>input.name==="directions");
+        const art=slot>=0&&node.graph?node.getInputNode?.(slot):null;
+        if(art?.widgets?.find(w=>w.name==="auto_details")?.value!=="Generate")return;
+    }
     const setting=k=>node.widgets?.find(w=>w.name===k)?.value;
     const family=setting("family"),mode=setting("mode");
     const edit=mode==="Edit"||editFamilies.has(family);
     const tags=family==="Pony"||family==="NoobAI"||family==="Illustrious"||(family==="Anima"&&mode==="Tags");
     if(name==="variation"){
         if(edit){
-            if(!expandedModes)return "Available after restart";
             return {Subtle:"Keep changes minimal",Balanced:"Blend with the source",Explore:"Vary the edited details"}[value];
         }
         if(value==="Subtle")return tags?"Fewer automatic tags":"Skip auto scene, light & color";
@@ -179,7 +183,6 @@ function promptHelp(node, name, value) {
         if(value==="Compact")return "Skip finishing details";
         if(value==="Detailed")return edit?"Add blending guidance":tags?"Add detail tags":"Add finishing touches";
         if(value==="Extended"){
-            if(!expandedModes&&(edit||tags))return "Same as Detailed until restart";
             return edit?"Add task-specific guidance":tags?"Add 3–4 visual tags":"More texture, layout & tone";
         }
     }
@@ -192,15 +195,17 @@ function addMenuHelp(node) {
         if(!["variation","length"].includes(w.name))continue;
         // A running backend may still advertise the previous order until restart.
         const values=w.options.values;
-        if(w.name==="length" && Array.isArray(values) && values.indexOf("Compact")>0){
-            w.options.values=["Compact",...values.filter(v=>v!=="Compact")];
+        const first=w.name==="variation"?"Subtle":"Compact";
+        if(Array.isArray(values)&&values.indexOf(first)>0){
+            w.options.values=[first,...values.filter(v=>v!==first)];
         }
         w.options.getOptionLabel=value=>{
             const hint=promptHelp(node,w.name,value);
             return hint?value+"  —  "+hint:value;
         };
-        if(w.name==="variation")w.tooltip="In Edit, choose how closely the changed area follows the source. In Create, control automatic scene details. Explicit Art direction and locks still apply.";
-        else w.tooltip="Compact skips finishing details and Local Ollama. Extended adds two edit cues, extra visual tags or more detail in prose.";
+        if(explicitDetails)w.tooltip=w.name==="variation"
+            ?"Only affects extra details when Art Direction → auto_details is set to Generate. Wildcards still use the Idea seed."
+            :"Only affects generated details. Compact skips finishing details and Local Ollama. Your typed text is never shortened.";
     }
 }
 
@@ -208,6 +213,7 @@ app.registerExtension({
     beforeRegisterNodeDef(_nodeType,data) {
         if(data.name===type){
             // A frontend refresh can precede a backend restart. Both use named API inputs.
+            explicitDetails=!!data.input.optional?.auto_details;
             const required=data.input.required;
             if(required.style_position){
                 data.input.required={style_position:required.style_position,...required};
@@ -217,7 +223,6 @@ app.registerExtension({
             const frames=required.framing_new;
             newFrames=new Set((Array.isArray(frames?.[0])?frames[0]:frames?.[1]?.options??[]).slice(2));
         }
-        if(data.name==="XStudioPrompt")expandedModes=!!data.input?.required?.variation?.[1]?.tooltip;
     },
     beforeConfigureGraph(graph){ upgrade(graph); },
     name: "ToastyStudio.SharedArtDirection",

@@ -8,6 +8,8 @@
 
 Sample an image with your own model, CLIP and VAE. Adjust the sampler, scheduler, steps and guidance directly on the canvas, then compare the image and settings record across runs.
 
+Connect Idea’s `basemodel` to the sampler and pass its image and `metadata` to Save with recipe. API prompts still use `family` and `record` as input names. The output positions are unchanged.
+
 ## CheckpointSweep
 
 **Studio / Checkpoint Sweep (Model Only)** · Workflow ID `XStudioCheckpointSweep`
@@ -16,11 +18,15 @@ Compare checkpoints while keeping your text encoder and VAE fixed. Select a mode
 
 Connect compatible CLIP and VAE loaders separately. Each queued job loads only the selected model. Incremental and Randomized apply the selected checkpoint’s sampling preset to the Canvas sampler in both Run and Run (Instant). Connected inputs take priority. Configure per-model overrides in `model-sampling.json`. Models without a matching preset keep your current controls.
 
+For GGUF diffusion models, install [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF). The suite uses the loader’s declared model output and checks for a single model when the result is wrapped.
+
 ## Direction
 
 **Studio • Art direction** · Workflow ID `XStudioDirection`
 
-Decide which visual details stay fixed and which can vary between generations. Connect the directions to Idea to explore variations in framing or style while keeping the rest of the image consistent.
+Select the details to add to Idea. Set an individual field to `Vary` to choose just that field using the Idea seed. Leave the remaining fields and `auto_details` on `Bypass` to keep unspecified details out of the prompt. A connected style library can still supply a style.
+
+Set `auto_details` to `Generate` to let Studio fill in missing details. Only this option uses Idea’s `variation`, `length` and `engine` settings for automatic prompt writing. Local Ollama requires Detailed or Extended length.
 
 ## Finish
 
@@ -32,9 +38,9 @@ Add LoRA trigger words to an existing prompt with a single switch. Turn the swit
 
 **Krea 2 Style Library (ToastyStudio)** · Workflow ID `XStudioKreaLibrary`
 
-Preview Krea 2 looks, pick a random style from the current category or the entire library, or randomize on each run. Bypass sends no style text.
+Choose a style, then enable **Randomize Category** to draw from the current filter on every run or **Randomize All** to draw from the whole library. The category filter stays in place. Turn both switches off to keep the displayed selection. **Bypass** leaves both outputs blank even when randomization is enabled.
 
-Randomize Category picks one style from your current category. Randomize All draws from the whole catalog without changing your category. Both buttons pin the result and turn off per-run randomization. To vary the style on each run, select a style and turn on randomize. Bypass leaves both outputs blank even when randomize is on.
+API workflows can keep using `randomize` for the category switch. If connected inputs set both switches to true, `randomize_all` takes priority.
 
 The gallery needs a separate Krea 2 catalog. Place its data and images under `libraries/t2i-krea-2-style-library` in your ComfyUI directory. The node reads `data/styles.json` from that folder.
 
@@ -62,7 +68,15 @@ Build a save location from the model family, date and a folder template. Use the
 
 **Studio • Idea** · Workflow ID `XStudioPrompt`
 
-Turn a short idea into positive and negative prompts for your chosen model family. Use a seed to repeat a composition, lock details with Art direction, and review the notes to see what changed.
+Idea preserves your wording, punctuation and line breaks by default. Type a [wildcard](../CONFIGURATION.md#optional-integrations) such as `__color__` or select it from the picker.
+
+| Wildcard mode | What happens when you queue |
+| --- | --- |
+| `populate` | Idea expands the template using its seed and shows the result in `populated_text`. A nonempty `tags_input` overrides the typed template. |
+| `fixed` | Idea reuses the editable `populated_text` without expanding it again. |
+| `reproduce` | Idea uses the edited text once. The canvas then switches back to `populate`. API callers choose the mode for each submission. |
+
+For just your text and wildcards, leave `keep` empty and bypass Art direction, library styles and any downstream trigger words. The `Final prompt` mode also skips wildcard expansion. New nodes list `Subtle` first and use it by default. Previously saved variations are preserved.
 
 ## Recipe
 
@@ -80,7 +94,9 @@ Generate an image from a Studio recipe, prompts, dimensions and a seed. Connect 
 
 **Studio / Resolution** · Workflow ID `XStudioResolution`
 
-Choose exact dimensions, set an aspect ratio and megapixel target, or match a reference image’s proportions. The node checks the size against your model family and reports the final pixel dimensions and megapixel count.
+Choose **Aspect + MP** for a target pixel count or **Width + height** for exact dimensions. With a reference image, **Source aspect** preserves its proportions at the target megapixels and **Source size** starts with its actual dimensions. The inline readout shows the resulting width, height and megapixels. Connected values may require a run to measure.
+
+Use `multiple_of` to select a pixel grid. Automatic sizes and **Source size** round to the nearest grid point. **Width + height** checks your exact values. With no `basemodel` connected, **Auto** uses an 8-pixel grid for aspect modes and keeps exact sizes unchanged. Connect Idea’s `basemodel` to enforce Studio’s model-specific grid, 64–4096 pixels per side and a total below 4.5 MP.
 
 ## Save
 

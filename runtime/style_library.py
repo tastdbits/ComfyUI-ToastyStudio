@@ -66,20 +66,21 @@ class KreaLibrary:
     FUNCTION='run'
     RETURN_TYPES=('STRING','STRING')
     RETURN_NAMES=('style_prompt','style_name')
-    DESCRIPTION='Browse styles by category. Randomize draws from that category on every run. Turn it off to keep the displayed style.'
+    DESCRIPTION='Browse styles by category. Randomize Category draws within the filter. Randomize All ignores it. Bypass sends no style.'
 
     @classmethod
     def INPUT_TYPES(cls):
         catalog=rows()
         categories=sorted({c for v in catalog for c in v['categories']})
         return {'required':{'style':([NONE]+[v['name'] for v in catalog],)},
-                'optional':{'randomize':('BOOLEAN',{'default':False,'tooltip':'Choose a new style from the selected category on each run unless Bypass is selected.'}),
-                            'category':([ALL,*categories],{'default':ALL,'tooltip':'Filter the gallery and random choices. A fixed style stays unchanged.'})}}
+                'optional':{'randomize':('BOOLEAN',{'default':False,'display_name':'Randomize Category','tooltip':'Draw within the selected category each run. Bypass disables styling.'}),
+                            'category':([ALL,*categories],{'default':ALL,'tooltip':'Filter the gallery and random choices. A fixed style stays unchanged.'}),
+                            'randomize_all':('BOOLEAN',{'default':False,'display_name':'Randomize All','tooltip':'Draw from the whole library each run. Bypass disables styling.'})}}
 
     @classmethod
-    def IS_CHANGED(cls,style,randomize=False,category=ALL):
+    def IS_CHANGED(cls,style,randomize=False,category=ALL,randomize_all=False):
         if style in BYPASS:return NONE
-        if randomize:return float('nan')
+        if randomize or randomize_all:return float('nan')
         return next((v['style_prompt'] for v in rows() if v['name']==style),None)
 
     @classmethod
@@ -87,10 +88,10 @@ class KreaLibrary:
         # Accept the old literal in API workflows without listing it in the menu.
         return True if style in BYPASS or any(v['name']==style for v in rows()) else 'Select an installed Krea 2 style.'
 
-    def run(self,style,randomize=False,category=ALL):
+    def run(self,style,randomize=False,category=ALL,randomize_all=False):
         if style in BYPASS:return ('','')
-        if randomize:
-            catalog=[v for v in rows() if category==ALL or category in v['categories']]
+        if randomize or randomize_all:
+            catalog=[v for v in rows() if randomize_all or category==ALL or category in v['categories']]
             if not catalog:raise ValueError(f'No styles found for {category}. Check krea_catalog and data/styles.json or choose another category.')
             match=random.choice([row for row in catalog if row['name']!=style] or catalog)
             name=match['name']

@@ -1,7 +1,7 @@
 """ToastyStudio. Local-only ComfyUI nodes with no new package dependencies."""
 import json,math,os,time
 from pathlib import Path
-from .prompts import BASE,FAMILIES,EDIT,EDIT_CAPABLE,KLEIN,TAGS,RATIOS,STYLES,compose,dimensions
+from .prompts import BASE,FAMILIES,EDIT,EDIT_CAPABLE,KLEIN,TAGS,RATIOS,STYLES,compose,dimensions,wildcard_tokens
 from .direction import DIRECTIONS,add_triggers,split_framing
 from .menus import canvas_choices,menu_version
 from .tag_language import TagsToNaturalLanguage
@@ -11,19 +11,28 @@ WEB_DIRECTORY='./web'
 def string(default='',multi=False):return ('STRING',dict(default=default,multiline=multi,dynamicPrompts=False))
 def seed():return ('INT',dict(default=0,min=0,max=0xffffffffffffffff,control_after_generate=True))
 class Prompt:
+ HAS_INTERMEDIATE_OUTPUT = True
  CATEGORY='ToastyStudio'
  FUNCTION='execute'
  RETURN_TYPES=('STRING','STRING','STRING','STRING','STRING')
- RETURN_NAMES=('positive','negative','notes','family','art_direction')
+ RETURN_NAMES=('positive','negative','notes','basemodel','art_direction')
  @classmethod
  def INPUT_TYPES(cls):
-  return {'required':dict(family=(FAMILIES,),idea=string('A red sailboat on an alpine lake',True),seed=seed(),mode=(['Auto','Create','Edit','Tags',replay.FINAL_MODE],{'tooltip':'Final prompt uses the exact positive and negative text, with no composition, conversion or extra triggers.'}),variation=(['Balanced','Subtle','Explore'],{'tooltip':'In Edit, Subtle minimizes changes, Balanced blends with the source and Explore varies the edited details.'}),length=(['Compact','Detailed','Extended'],{'default':'Detailed','tooltip':'Extended adds task-specific edit instructions, short visual tags or prose details, according to the mode.'}),keep=string(),avoid=string(),engine=(['Seeded','Local Ollama'],)),
+  return {'required':dict(
+           family=(FAMILIES,),idea=string('A red sailboat on an alpine lake',True),seed=seed(),
+           mode=(['Auto','Create','Edit','Tags',replay.FINAL_MODE],dict(tooltip='Idea expands wildcards and uses your words and selected Art Direction. Final prompt uses the exact positive and negative text without wildcard expansion, Art Direction or extra triggers.')),
+           variation=(['Subtle','Balanced','Explore'],dict(default='Subtle',tooltip='Controls generated details only when Art Direction has auto_details set to Generate. Wildcard choices use the Idea seed.')),
+           length=(['Compact','Detailed','Extended'],dict(default='Detailed',tooltip='Controls the amount of generated detail when Art Direction has auto_details set to Generate. Your own text is never shortened.')),
+           keep=string(),avoid=string(),
+           engine=(['Seeded','Local Ollama'],dict(tooltip='Only used for generated details. Local Ollama requires Generate on Art Direction and Detailed or Extended length.'))),
           'optional':{'directions':('TOASTY_DIRECTION',),
-                      'tags_input':('STRING',{'forceInput':True,'tooltip':'Connect natural_language from Tags to Natural Language. Nonempty text replaces the typed idea for this run. Clear the tags or disconnect to use your typed idea.'}),
+                      'tags_input':('STRING',{'forceInput':True,'tooltip':'Connect natural_language from Tags to Natural Language. In populate, nonempty text replaces the typed idea for this run. Clear the tags or disconnect to use your typed idea.'}),
+                      'wildcard_mode':(['populate','fixed','reproduce'],dict(default='populate',studio_wildcards=wildcard_tokens(),tooltip='populate expands Idea with its seed on each run. fixed uses the editable populated text. reproduce uses it once, then returns to populate. Art direction still applies.')),
+                      'populated_text':('STRING',dict(default='',multiline=True,dynamicPrompts=False,tooltip='The resolved Idea before styling and LoRA triggers. Edit in fixed or reproduce.')),
                       'negative_prompt':('STRING',dict(default='',multiline=True,dynamicPrompts=False,
                           studio_negative_models=[name for name,preset in PRESETS.items() if preset[5]!=1 or name=='Qwen 2.1'],
                           studio_zero_negative=[name for name,preset in PRESETS.items() if preset[2]=='minimax'],
-                          tooltip='Additional negative conditioning. Avoid still filters generated details. CFG 1 skips negative guidance.'))},
+                          tooltip='Additional negative conditioning. Avoid filters Vary choices and generated details. CFG 1 skips negative guidance.'))},
           'hidden':dict(extra_pnginfo='EXTRA_PNGINFO',unique_id='UNIQUE_ID')}
  @classmethod
  def IS_CHANGED(cls,extra_pnginfo=None,unique_id=None,**kw):
@@ -34,7 +43,8 @@ class Prompt:
   # Native executed events are tied to this job, including cached results.
   # Send the choices as soon as the Idea is composed, before sampling.
   resolved={}
-  result=self.run(_resolved=resolved,**kw)
+  expanded=[]
+  result=self.run(_resolved=resolved,_expanded=expanded,**kw)
   choices=canvas_text.choices(kw.get('directions'),result[4])
   choices['selected']=resolved
   if kw.get('mode')==replay.FINAL_MODE:
@@ -42,13 +52,18 @@ class Prompt:
    if saved:
     choices=saved
     result=(*result[:4],saved['art'])
-  return {'ui':{'studio_choices':[choices]},'result':result}
+  ui={'studio_choices':[choices]}
+  if expanded:ui['studio_populated']=expanded
+  return {'ui':ui,'result':result}
  def run(self,tags_input=None,negative_prompt='',_resolved=None,**kw):
   legacy=kw.pop('converted_idea',None)
   if tags_input is None:tags_input=legacy
   if kw.get('mode')==replay.FINAL_MODE:
    return kw['idea'],negative_prompt,'Using the final prompt verbatim. Choose Auto to compose again.',kw['family'],canvas_text.VERBATIM
-  if tags_input and tags_input.strip():kw['idea']=tags_input.strip()
+  if kw.get('wildcard_mode') in ('fixed','reproduce'):
+   kw['idea']=kw.get('populated_text','')
+   if not kw['idea'].strip():raise ValueError('Enter populated text or run Idea in populate mode first.')
+  elif tags_input and tags_input.strip():kw['idea']=tags_input.strip()
   args=dict(kw,canvas_menus=canvas_choices());directions=dict(args.get('directions') or {});args['detail']=directions.pop('detail','');args['style_prompt']=directions.pop('style_prompt','') or '';args['directions']=directions
   resolved={} if _resolved is None else _resolved
   positive,negative,notes=compose(**args,resolved_direction=resolved)
@@ -252,7 +267,10 @@ class Direction:
   menus=canvas_choices()
   fields=sorted(menus,key=lambda k:(k!='style_position',k.casefold()))
   ordered={key:(['Bypass','Vary',*sorted((v for v in menus[key][2:] if v.casefold() not in ('as written','bypass','vary')),key=str.casefold)],) for key in fields}
-  return {'required':{**ordered,'detail':string('',True)},'optional':{'style_prompt':('STRING',{'forceInput':True,'tooltip':'Connect a library style here. A nonempty descriptor takes priority over style.'})}}
+  return {'required':{**ordered,'detail':string('',True)},
+          'optional':{
+           'style_prompt':('STRING',dict(forceInput=True,tooltip='Connect a library style here. A nonempty descriptor takes priority over style.')),
+           'auto_details':(['Bypass','Generate'],dict(default='Bypass',tooltip='Bypass adds only the directions you select. Generate also fills in unspecified details such as framing, scene and lighting, using Variation, Length and Engine on Idea.'))}}
  @classmethod
  def VALIDATE_INPUTS(cls,**kw):
   # Saved graphs may retain a literal choice removed from a newer menu.
@@ -545,7 +563,7 @@ for _key, _node in NODE_CLASS_MAPPINGS.items():
 
 
 def activate(key):
-    # Each repository opts into only the integrations it needs.
+    # Shared handlers are installed once even when several nodes use them.
     if key == 'XStudioKreaLibrary':
         style_library.install()
     if key in {'XStudioCanvasRender', 'XStudioCheckpointSweep'}:

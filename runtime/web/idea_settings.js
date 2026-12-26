@@ -80,6 +80,10 @@ export function capturePreview(idea,frame){
 export function capture(idea,branch=wire(idea)) {
     const {render,loader,adapters,clip,vae}=branch;
     const setup={family:value(idea,"family"),keep:value(idea,"keep"),avoid:value(idea,"avoid")};
+    if(value(idea,"mode")!==finalMode&&["fixed","reproduce"].includes(value(idea,"wildcard_mode"))){
+        setup.wildcard_mode=value(idea,"wildcard_mode");
+        setup.populated_text=value(idea,"populated_text");
+    }
     const direction=currentDirection(idea);
     if(direction)setup.direction=direction;
     if(render){
@@ -189,6 +193,7 @@ export async function restore(idea,entry,full,folders) {
             fixSeed(render,replay.seed);
             if(replay.idea_seed!=null)fixSeed(idea,replay.idea_seed);
             set(resolution,"size_mode","Width + height");
+            if(widget(resolution,"multiple_of"))set(resolution,"multiple_of","Auto");
             set(resolution,"width",replay.width);
             set(resolution,"height",replay.height);
 
@@ -200,7 +205,8 @@ export async function restore(idea,entry,full,folders) {
         if(kind(art)==="XStudioDirection"&&s.direction?.values){
             for(const w of art.widgets){
                 if(w.type!=="combo"&&w.name!=="detail")continue;
-                const v=s.direction.values[w.name];
+                // Older favorites never opted in to automatic composition.
+                const v=s.direction.values[w.name]??(w.name==="auto_details"?"Bypass":undefined);
                 if(typeof v!=="string"||input(art,w.name)?.link!=null)continue;
                 // Studio accepts saved literals that have since left a menu.
                 set(art,w.name,w.type==="combo"&&v==="As written"?"Bypass":v,false);
@@ -278,6 +284,10 @@ export async function restore(idea,entry,full,folders) {
         }
     }
     if(!replay && value(idea,"mode")===finalMode)set(idea,"mode","Auto");
+    if(widget(idea,"wildcard_mode")){
+        set(idea,"wildcard_mode",replay?"populate":s?.wildcard_mode??"populate");
+        set(idea,"populated_text",replay?"":s?.populated_text??"");
+    }
     set(idea,"idea",replay?.positive??entry.idea);
     if(widget(idea,"negative_prompt"))set(idea,"negative_prompt",replay?.negative??entry.negative??"");
     const latest=wire(idea);
