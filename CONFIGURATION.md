@@ -41,4 +41,6 @@ Use only the fields you need. Replace the example names with entries from the co
 
 ## Existing workflows
 
-Installing a node leaves the built-in Save Image and other extensions' saver settings alone by default. To add folder selectors to supported savers and route unclassified relative saves under General, install Save or OutputPath and set the top-level JSON field `"extend_savers": true`. This affects other workflows on the same server. Remove that field and restart to disable the integration.
+**Save with recipe** and **Output path** are included in ToastyStudio. Both work with the default settings. By default, the suite leaves ComfyUI’s built-in Save Image node and other extensions’ savers unchanged.
+
+To add folder selectors to supported savers and route unclassified relative saves under `General`, set `"extend_savers": true` at the top level of `settings.json` and restart ComfyUI. This affects all workflows on the same server. To disable the integration, remove that field and restart ComfyUI.
