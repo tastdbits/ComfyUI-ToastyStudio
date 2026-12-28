@@ -206,7 +206,7 @@ export async function restore(idea,entry,full,folders) {
             for(const w of art.widgets){
                 if(w.type!=="combo"&&w.name!=="detail")continue;
                 // Older favorites never opted in to automatic composition.
-                const v=s.direction.values[w.name]??(w.name==="auto_details"?"Bypass":undefined);
+                const v=s.direction.values[w.name]??(w.name==="subject"?"Auto":w.name==="auto_details"?"Bypass":undefined);
                 if(typeof v!=="string"||input(art,w.name)?.link!=null)continue;
                 // Studio accepts saved literals that have since left a menu.
                 set(art,w.name,w.type==="combo"&&v==="As written"?"Bypass":v,false);

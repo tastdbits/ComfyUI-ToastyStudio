@@ -5,19 +5,54 @@ const base="/toasty-studio/krea-library/";
 const key=n=>n?.comfyClass||n?.type;
 const libraryTitle="Krea 2 Style Library (ToastyStudio)";
 const allCategories="All categories";
-let catalog;
-function loadCatalog(){
-    if(!catalog){
+const catalogs=new Map();
+const valueOf=(node,name)=>node?.widgets?.find(w=>w.name===name)?.value;
+let detection;
+function autoSubject(idea,art){
+    const fallback=art.studioAutoSubject||"Unrestricted";
+    if(!detection)return fallback;
+    const fixed=["fixed","reproduce"].includes(valueOf(idea,"wildcard_mode"));
+    const slot=idea.inputs?.findIndex(i=>i.name==="tags_input");
+    const tags=slot>=0?valueOf(idea.getInputNode?.(slot),"tags")?.trim():"";
+    const text=fixed?valueOf(idea,"populated_text"):tags||valueOf(idea,"idea");
+    const source=(text||"")+" "+(valueOf(idea,"keep")||"");
+    // Dynamic sources are resolved by the running Idea node.
+    if(!text||source.includes("__"))return fallback;
+    const clean=source.replaceAll("_"," ").replace(detection.ignore,"");
+    for(const [name,pattern] of detection.priority)if(pattern.test(clean))return name;
+    let winner="Unrestricted",first=Infinity;
+    for(const [name,pattern] of detection.context){
+        const at=clean.search(pattern);
+        if(at>=0&&at<first){first=at;winner=name;}
+    }
+    return winner;
+}
+function artSubject(node){
+    const filters=new Set();
+    for(const art of node.getOutputNodes?.(0)??[]){
+        if(key(art)!=="XStudioDirection")continue;
+        const value=valueOf(art,"subject");
+        if(value!=="Auto"){filters.add(value);continue;}
+        const ideas=(art.getOutputNodes?.(0)??[]).filter(n=>key(n)==="XStudioPrompt"&&valueOf(n,"mode")!=="Final prompt");
+        if(!ideas.length)filters.add(art.studioAutoSubject);
+        for(const idea of ideas)filters.add(autoSubject(idea,art));
+    }
+    return (filters.size===1 && filters.values().next().value)||"Unrestricted";
+}
+function loadCatalog(subject){
+    if(!catalogs.has(subject)){
         const get=async name=>{
-            const response=await api.fetchApi(base+"data/"+name+".json");
+            const query=name==="styles"&&subject!=="Unrestricted"?"?subject="+encodeURIComponent(subject):"";
+            const response=await api.fetchApi(base+"data/"+name+".json"+query);
             if(!response.ok)throw Error(name);
             return response.json();
         };
-        catalog=Promise.all([get("styles").then(data=>{if(!data.styles?.length)throw Error("Empty catalog");return data;}),get("base_prompts").catch(()=>({prompts:[]}))]).catch(error=>{
-            catalog=null;throw error;
+        const catalog=Promise.all([get("styles").then(data=>{if(!data.styles?.length)throw Error("Empty catalog");return data;}),get("base_prompts").catch(()=>({prompts:[]}))]).catch(error=>{
+            catalogs.delete(subject);throw error;
         });
+        catalogs.set(subject,catalog);
     }
-    return catalog;
+    return catalogs.get(subject);
 }
 const imageUrl=(scene,style)=>api.apiURL(base+"images/"+encodeURIComponent(scene)+"/"+encodeURIComponent(style.id)+".webp");
 
@@ -46,11 +81,14 @@ function preview(node){
     const widget=node.addDOMWidget("style_preview","xs_krea_preview",box,{serialize:false});
     widget.serialize=false;
     widget.computeSize=()=>[0,434];
-    let records,subjects;
+    let records,subjects,filter;
     function refresh(){
         const item=records?.find(s=>s.name===style.value);
         const scene=subjects?.find(s=>s.id===node.properties?.preview_subject)??subjects?.[0];
         text.value=item?item.style_prompt:records?"Choose a style to see its description.":"Loading local styles…";
+        if(item?.eligible===false)text.value=item.style_prompt?
+            item.style_prompt+"\n\n"+filter+" · Fixed style uses the name only.":
+            filter+" · This fixed style is skipped.";
         img.hidden=!item;
         if(item&&scene){
             img.alt=item.name;
@@ -74,6 +112,10 @@ function preview(node){
     const executed=node.onExecuted;
     node.onExecuted=function(data){
         executed?.apply(this,arguments);
+        if(data?.style_skipped?.[0]){
+            text.value="No matching styles for "+data.studio_subject[0]+" in this category. Rendering without a library style.";
+            return;
+        }
         const selected=data?.selected_style?.[0];
         if(selected&&style.value!=="Bypass"&&style.value!=="As written"&&node.widgets.some(w=>["randomize","randomize_all"].includes(w.name)&&w.value)){
             style.value=selected;
@@ -86,8 +128,30 @@ function preview(node){
         refresh();
     }
     requestAnimationFrame(resize);
-    loadCatalog().then(([{styles},{prompts}])=>{records=styles;subjects=prompts;refresh()})
-        .catch(()=>{text.value="Check krea_catalog and data/styles.json in your local settings, then refresh ComfyUI."});
+    node.studioRefreshStyles=async()=>{
+        const next=artSubject(node);
+        if(next===filter)return;
+        filter=next;
+        try{
+            const [{styles},{prompts}]=await loadCatalog(next);
+            if(filter!==next)return;
+            records=styles;subjects=prompts;
+            // Keep a saved fixed choice intact when changing subjects.
+            if(style.options)style.options.values=["Bypass",...styles.filter(s=>s.eligible!==false).map(s=>s.name)];
+            refresh();
+        }catch{
+            if(filter!==next)return;
+            filter=undefined;
+            text.value="Check krea_catalog and data/styles.json in your local settings, then refresh ComfyUI.";
+        }
+    };
+    const connected=node.onConnectionsChange;
+    node.onConnectionsChange=function(...args){
+        const result=connected?.apply(this,args);
+        requestAnimationFrame(node.studioRefreshStyles);
+        return result;
+    };
+    node.studioRefreshStyles();
 }
 
 function browse(node) {
@@ -101,7 +165,8 @@ function browse(node) {
     };
     make("style",dialog,".xs-styles{color:#eaeef5;background:#1d2025;border:1px solid #4b515d;border-radius:14px;padding:18px;width:min(1160px,90vw);max-height:89vh;font:14px system-ui;box-sizing:border-box}.xs-styles::backdrop{background:#000a}.xs-styles header{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:14px}.xs-styles button,.xs-styles select,.xs-styles input{background:#303640;color:inherit;border:1px solid #515764;border-radius:7px;font:inherit;padding:7px;min-width:0}.xs-styles button{cursor:pointer}.xs-styles button:disabled{opacity:.42}.xs-styles button:hover,.xs-styles button:focus-visible{background:#384866;border-color:#7cacf7}.xs-styles section{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:10px;overflow:auto;max-height:62vh}.xs-styles img{width:100%;height:clamp(120px,20vh,220px);display:block;object-fit:contain;background:#16181d;margin-bottom:6px}.xs-styles footer{display:flex;align-items:center;justify-content:space-between;padding-top:12px}");
     const head=make("header",dialog);
-    make("strong",head,libraryTitle);
+    const subject=artSubject(node);
+    make("strong",head,subject==="Unrestricted"?libraryTitle:libraryTitle+" · "+subject);
     const query=make("input",head);query.placeholder="Search styles";query.type="search";query.style.flex="1";
     const category=make("select",head), scene=make("select",head);
     category.title="Category";scene.title="Preview subject";
@@ -116,7 +181,7 @@ function browse(node) {
     });
     dialog.addEventListener("keydown",e=>e.stopPropagation());
     document.body.appendChild(dialog);dialog.showModal();query.focus();
-    loadCatalog().then(([{styles},{prompts}])=>{
+    loadCatalog(subject).then(([{styles},{prompts}])=>{
         const widget=node.widgets.find(w=>w.name==="style");
         const filter=node.widgets.find(w=>w.name==="category");
         const categories=Array.from(new Set(styles.flatMap(s=>s.categories))).sort();
@@ -127,7 +192,7 @@ function browse(node) {
         prompts.forEach(p=>scene.add(new Option(p.label,p.id)));
         if(prompts.some(p=>p.id===node.properties?.preview_subject))scene.value=node.properties.preview_subject;
         const limit=12;
-        const matches=s=>!category.value||s.categories.includes(category.value);
+        const matches=s=>s.eligible!==false&&(!category.value||s.categories.includes(category.value));
         let page=Math.max(0,Math.floor(styles.filter(matches).findIndex(s=>s.name===widget.value)/limit));
         function draw(){
             const term=query.value.trim().toLowerCase();
@@ -177,6 +242,13 @@ function button(node,title,callback) {
 }
 app.registerExtension({
     name:"ToastyStudio.StyleLibraries",
+    beforeRegisterNodeDef(_type,data){
+        if(data.name!=="XStudioDirection")return;
+        const rules=data.input.optional?.subject?.[1]?.studio_detection;
+        if(!rules)return;
+        const compile=rules=>rules.map(([name,source])=>[name,new RegExp(source,"i")]);
+        detection={ignore:new RegExp(rules.ignore,"gi"),priority:compile(rules.priority),context:compile(rules.context)};
+    },
     beforeConfigureGraph(graph){
         for(const node of graph?.nodes??[]){
             if(node.type!=="XStudioKreaLibrary")continue;

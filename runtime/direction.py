@@ -1,5 +1,6 @@
 """Independent, repeatable creative controls. No wildcard files needed."""
 import re,random
+from .subjects import compatible, resolve
 from .art import CLASSIC_FRAMING, CROPS, POSES, WEATHER
 OFF='Bypass'
 ROLL='Vary'
@@ -23,7 +24,7 @@ DIRECTIONS={
 DIRECTIONS['pose'].extend(POSES)
 DIRECTIONS['weather'].extend(WEATHER)
 # Keep the wording of existing prompts independent of menu captions.
-LABELS={'framing_classic':'Framing (classic)','framing_new':'Framing (new)',
+LABELS={'android_shell':'Android shell','framing_classic':'Framing (classic)','framing_new':'Framing (new)',
         'clothing_male':'Clothing (Male)','clothing_female':'Clothing (Female)',
         'format':'Format','style_position':'Style position'}
 MENU_LABELS={'framing_classic':'framing_classic','framing_new':'framing_new',
@@ -42,16 +43,18 @@ def split_framing(values,menus=None):
  result.setdefault('framing_new',OFF)
  return result
 
-def choose(seed,values,avoid='',menus=None):
+def choose(seed,values,avoid='',menus=None,subject=None):
  values=split_framing(values,menus)
+ subject=subject or resolve(values.get('subject'))
  out={};ban=[x.strip().casefold() for x in avoid.split(',') if x.strip()]
  for k,choices in (DIRECTIONS if menus is None else menus).items():
   val=str(values.get(k) or OFF).strip()
   if val in (OFF,'As written') or not val:continue
   if val==ROLL:
-   safe=[x for x in choices[2:] if x.casefold() not in ("as written","bypass","vary") and not any(re.search(r'(?<!\w)'+re.escape(t)+r'(?!\w)',x,re.I)for t in ban)]
+   safe=[x for x in choices[2:] if compatible(subject,x,k) and x.casefold() not in ("as written","bypass","vary") and not any(re.search(r'(?<!\w)'+re.escape(t)+r'(?!\w)',x,re.I)for t in ban)]
    if not safe:continue
    val=random.Random(str(seed)+'/studio/'+k).choice(safe)
+  elif not compatible(subject,val,k):continue
   out[k]=val
  return out
 def add_triggers(prompt,triggers):

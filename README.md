@@ -7,6 +7,7 @@ ToastyStudio is one package with 16 [ComfyUI](https://github.com/Comfy-Org/Comfy
 ## Where to start
 
 - **Already have a model loader?** Connect its model, CLIP and VAE outputs to **Canvas sampler**. Connect **Idea** to the `basemodel`, positive and negative inputs. Supply dimensions and a seed. Send the image and metadata outputs to **Save with recipe**.
+- **Editing an image with Krea 2?** Connect one image to the sampler’s `reference` input and describe the change in Idea. [Set up a Krea 2 edit](docs/nodes.md#krea-2-image-editing).
 - **Want to compare checkpoints?** Connect **Checkpoint Sweep (Model Only)** to **Canvas sampler**. Incremental and Randomized apply the selected model’s sampler, scheduler, steps and CFG before each run. Connected inputs take priority. The render panel shows the submitted settings while the dropdowns can advance to the next job.
 - **Building a recipe?** Start with **Model and sampling**. Connect its recipe to **Render**, add prompts and dimensions, then connect the image and metadata to **Save with recipe**. Use **Load model and encoder** to reuse weights across renders.
 
@@ -23,6 +24,8 @@ Restart ComfyUI, refresh the editor and search for **ToastyStudio**. All 16 node
 ### Updating an existing suite
 
 Close ComfyUI and run `git pull --ff-only` inside `ComfyUI-ToastyStudio`. Restart ComfyUI and refresh the editor. Keep your [settings](CONFIGURATION.md) outside the checkout.
+
+**Upgrading to 1.2.** [Art direction](docs/nodes.md#direction) defaults to **Subject → Auto**, including for older favorites. This can change which directions and Krea 2 styles a saved seed selects. Choose **Unrestricted** to use the full set of choices. For [exact pixel dimensions](docs/nodes.md#resolution), use **Width + height** with `multiple_of` set to **Auto** or **1**.
 
 **Prompt behavior changed in 1.1.** Idea keeps your wording and expands wildcards by default. If an existing workflow relied on automatic scene or lighting details, connect **Art direction** to **Idea** and set `auto_details` to **Generate**. Saved variation choices still apply when generation is enabled.
 

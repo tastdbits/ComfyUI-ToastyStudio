@@ -10,6 +10,17 @@ Sample an image with your own model, CLIP and VAE. Adjust the sampler, scheduler
 
 Connect Idea’s `basemodel` to the sampler and pass its image and `metadata` to Save with recipe. API prompts still use `family` and `record` as input names. The output positions are unchanged.
 
+### Krea 2 image editing
+
+Use a ComfyUI build with native Krea 2 support. The optional Style Library is independent of image editing.
+
+1. Load the Krea 2 diffusion model, a compatible Qwen3-VL 4B encoder with the CLIP loader type set to `krea2`, and a single-frame, 16-channel Wan VAE such as `qwen_image_vae.safetensors`. Connect all three to **Canvas sampler**.
+2. Choose **Krea 2** in **Idea** and set `idea_mode` to **Edit**. Describe the change, for example *Change the sail to blue*. Use **Keep** for details you want to preserve.
+3. Connect **Load Image** to the sampler’s `reference` input. This connection enables editing. Only the first image in a batch is used. Disconnect it to create from text alone.
+4. Connect the same image to **Resolution** and choose **Source aspect** to preserve its proportions. To request an exact output size, use **Width + height**. The sampler fits and center-crops the reference to that canvas.
+
+The encoder sees a preview up to 768 pixels on the long side. The model also receives the full aligned reference through the VAE. At CFG 1, put important instructions in the positive prompt. Other CFG values also condition the negative prompt on the reference. The render record includes the reference method.
+
 ## CheckpointSweep
 
 **Studio / Checkpoint Sweep (Model Only)** · Workflow ID `XStudioCheckpointSweep`
@@ -23,6 +34,14 @@ For GGUF diffusion models, install [ComfyUI-GGUF](https://github.com/city96/Comf
 ## Direction
 
 **Studio • Art direction** · Workflow ID `XStudioDirection`
+
+**Subject** filters both fixed and varied menu choices, plus the connected Krea 2 Style Library. **Auto** uses keywords in Idea and Keep. The final check uses the expanded text or the connected tags. Choose **Human**, **Animal**, **Android**, **Landscape**, **Architecture** or **Object** to override detection. **Unrestricted** restores the original choices. Ambiguous input may need a manual selection.
+
+For a cat overlooking a harbor, choose **Animal**. You can leave both framing fields and lighting on **Vary**. Portraits, group shots, human poses and skin descriptions are excluded. Fields without a suitable choice are skipped. Check the Idea notes and art direction output to see what was used.
+
+For an android, specify the design in Idea, for example *a female android with blue ceramic panels*. **Android** preserves rounded breast contours for female designs and pectoral contours for male designs. Unspecified designs retain their existing chest contours. The prompt describes a blank, seamless chest shell with broad gradients of light and a smooth, opaque pelvic plate. It leaves framing to Art direction. This description applies even at CFG 1. Where supported, negative conditioning also discourages paired dots, visible fasteners and ports on the chest, along with nipples, areolae and visible genitalia. The model can still interpret these instructions differently.
+
+Your own Idea, Keep and Detail text stays intact. Check those fields and any downstream LoRA triggers for conflicting requests. **Final prompt** bypasses the whole process.
 
 Select the details to add to Idea. Set an individual field to `Vary` to choose just that field using the Idea seed. Leave the remaining fields and `auto_details` on `Bypass` to keep unspecified details out of the prompt. A connected style library can still supply a style.
 
@@ -39,6 +58,8 @@ Add LoRA trigger words to an existing prompt with a single switch. Turn the swit
 **Krea 2 Style Library (ToastyStudio)** · Workflow ID `XStudioKreaLibrary`
 
 Choose a style, then enable **Randomize Category** to draw from the current filter on every run or **Randomize All** to draw from the whole library. The category filter stays in place. Turn both switches off to keep the displayed selection. **Bypass** leaves both outputs blank even when randomization is enabled.
+
+Connect the library’s style prompt to Art direction. The style menu, gallery and both randomization modes follow **Subject**. When no style in the selected category fits, the library supplies no text. A saved fixed style keeps its name alone if only the description conflicts. If the name also conflicts, the style is skipped. The preview subject only changes the reference thumbnail. For different subjects on separate branches, use one library per branch to filter each gallery independently.
 
 API workflows can keep using `randomize` for the category switch. If connected inputs set both switches to true, `randomize_all` takes priority.
 
@@ -90,13 +111,17 @@ Choose a model family and a goal such as speed or quality to build a rendering r
 
 Generate an image from a Studio recipe, prompts, dimensions and a seed. Connect a reference image for supported edits or reuse loaded weights across runs. Send the image and settings record to Save with recipe to keep them together.
 
+For [Krea 2 edits](#krea-2-image-editing), select compatible weights in the recipe and connect one image to `reference`. Render matches the source aspect at the requested pixel count. Use Canvas sampler for an exact width and height when editing.
+
 ## Resolution
 
 **Studio / Resolution** · Workflow ID `XStudioResolution`
 
 Choose **Aspect + MP** for a target pixel count or **Width + height** for exact dimensions. With a reference image, **Source aspect** preserves its proportions at the target megapixels and **Source size** starts with its actual dimensions. The inline readout shows the resulting width, height and megapixels. Connected values may require a run to measure.
 
-Use `multiple_of` to select a pixel grid. Automatic sizes and **Source size** round to the nearest grid point. **Width + height** checks your exact values. With no `basemodel` connected, **Auto** uses an 8-pixel grid for aspect modes and keeps exact sizes unchanged. Connect Idea’s `basemodel` to enforce Studio’s model-specific grid, 64–4096 pixels per side and a total below 4.5 MP.
+For exact output, choose **Width + height** and leave `multiple_of` on **Auto** or **1**. You can enter any whole pixel dimensions, including 1368 by 768 or 1665 by 1025. Choose **8**, **16**, **32** or **64** to require that multiple for manual input. With a connected base model, use 64 to 4096 pixels per side and a total below 4.5 MP.
+
+Studio samples on the model's grid. When needed, it rounds the internal size up and trims the extra border after decoding. The readout, saved image and replay keep your requested dimensions. Aspect and source modes still round to the selected grid, respecting the connected model's minimum. Without a model, **Auto** rounds aspect modes to 8 pixels and keeps **Source size** exact.
 
 ## Save
 

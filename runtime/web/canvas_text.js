@@ -43,6 +43,11 @@ function displayChoices(idea,info){
     if(kind(node)!=="XStudioDirection")return;
     const resolved=selections(node,info);
     readings.set(node,{info,resolved});
+    const subject=node.widgets.find(w=>w.name==="subject");
+    if(info?.values?.subject==="Auto" && subject?.options?.values?.includes(resolved.subject)){
+        node.studioAutoSubject=resolved.subject;
+        source(node,"style_prompt")?.studioRefreshStyles?.();
+    }
     for(const w of node.widgets){
         if(w.type!=="combo"||!w.options)continue;
         if(!Object.hasOwn(w,"studioTooltip"))w.studioTooltip=w.tooltip;
@@ -55,6 +60,8 @@ function displayChoices(idea,info){
             const original=w.options.getOptionLabel;
             w.options.getOptionLabel=value=>{
                 const literal=original?original(value):value;
+                if(w.name==="subject" && value==="Auto" && w.value==="Auto" && node.studioAutoSubject)
+                    return "Auto  ·  "+node.studioAutoSubject;
                 if(value!=="Vary"||w.value!=="Vary")return literal;
                 const last=readings.get(node);
                 const previous=last?.info?.values?.[w.name];

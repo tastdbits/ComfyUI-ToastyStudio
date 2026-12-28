@@ -2,6 +2,7 @@
 import json,math,os,time
 from pathlib import Path
 from .prompts import BASE,FAMILIES,EDIT,EDIT_CAPABLE,KLEIN,TAGS,RATIOS,STYLES,compose,dimensions,wildcard_tokens
+from .subjects import SUBJECTS, DETECTION
 from .direction import DIRECTIONS,add_triggers,split_framing
 from .menus import canvas_choices,menu_version
 from .tag_language import TagsToNaturalLanguage
@@ -270,9 +271,11 @@ class Direction:
   return {'required':{**ordered,'detail':string('',True)},
           'optional':{
            'style_prompt':('STRING',dict(forceInput=True,tooltip='Connect a library style here. A nonempty descriptor takes priority over style.')),
-           'auto_details':(['Bypass','Generate'],dict(default='Bypass',tooltip='Bypass adds only the directions you select. Generate also fills in unspecified details such as framing, scene and lighting, using Variation, Length and Engine on Idea.'))}}
+           'auto_details':(['Bypass','Generate'],dict(default='Bypass',tooltip='Bypass adds only the directions you select. Generate also fills in unspecified details such as framing, scene and lighting, using Variation, Length and Engine on Idea.')),
+           'subject':(SUBJECTS,dict(default='Auto',display_name='Subject',studio_detection=DETECTION,tooltip='Filter Art direction and the connected Krea 2 library. Auto reads Idea and Keep. Android preserves chest contours and adds a smooth, featureless pelvic plate. Unrestricted disables filtering.'))}}
  @classmethod
  def VALIDATE_INPUTS(cls,**kw):
+  if kw.get('subject') not in (None,*SUBJECTS):return 'Choose a valid Subject.'
   # Saved graphs may retain a literal choice removed from a newer menu.
   for k,value in kw.items():
    if k!='style_prompt':
@@ -295,6 +298,7 @@ def upgrade_direction_inputs(payload):
     args=node.get('inputs')
     if isinstance(args,dict) and 'framing' in args:
      node['inputs']=split_framing(args)
+  style_library.link_subjects(graph)
  return payload
 
 def install_canvas_handlers():
@@ -411,13 +415,20 @@ class Render:
   if r['scheduler']=='flux2' and typ!='flux2':raise ValueError('The flux2 schedule requires a Flux 2 model.')
   if f in EDIT and reference is None:raise ValueError('Select the Studio Edit workflow and load a source image.')
   if reference is not None and f not in EDIT_CAPABLE:raise ValueError('Use Studio Create for this family. The selected preset cannot use an edit reference.')
-  from .native_canvas import checked_size
+  from .native_canvas import checked_size, sampling_size
   checked_size(f,width,height)
   if reference is not None and match_reference:
    ratio=f'{reference.shape[2]}:{reference.shape[1]}'
    width,height=checked_size(f,*dimensions(f,ratio,width*height/1e6))
+  # Keep the requested size in the recipe and replay. Align only the sampler inputs.
+  sample_w,sample_h=sampling_size(f,width,height)
+  dx,dy=sample_w-width,sample_h-height
+  left,top=dx//2,dy//2
   if reference is not None:
-   reference=comfy.utils.common_upscale(reference[:1].movedim(-1,1),width,height,'lanczos','disabled' if match_reference else 'center').movedim(1,-1)
+   pixels=comfy.utils.common_upscale(reference[:1].movedim(-1,1),width,height,'lanczos','disabled' if match_reference else 'center')
+   if dx or dy:
+    pixels=torch.nn.functional.pad(pixels,(left,dx-left,top,dy-top),mode='replicate')
+   reference=pixels.movedim(1,-1)
   if weights is None:weights=Weights().run(recipe)[0]
   if weights[0]!=recipe:raise ValueError('Connect the same Studio recipe to Load and Render.')
   _,model,clip,vae=weights
@@ -433,18 +444,22 @@ class Render:
   r['mode']='Edit' if reference is not None else 'Create'
   r['load_seconds_this_run']=round(time.perf_counter()-start,3)
   encoded_at=time.perf_counter()
-  if typ in ('flux2','moss_image'):latent=flux.EmptyFlux2LatentImage.execute(width,height,1)[0]
-  elif typ!='minimax' and f!='Qwen 2.1':latent=nodes.EmptyLatentImage().generate(width,height,1)[0]
-  if typ=='minimax':
+  if typ in ('flux2','moss_image'):latent=flux.EmptyFlux2LatentImage.execute(sample_w,sample_h,1)[0]
+  elif typ!='minimax' and f!='Qwen 2.1':latent=nodes.EmptyLatentImage().generate(sample_w,sample_h,1)[0]
+  if f=='Krea 2' and reference is not None:
+   from .krea_edit import condition_reference
+   pos,neg=condition_reference(clip,vae,reference,positive,negative,r['cfg'])
+   r['reference_method']='Krea 2 · Qwen3-VL + indexed VAE latent'
+  elif typ=='minimax':
    from comfy_extras.nodes_minimax_h3 import MiniMaxH3ImageConditioning
    if reference is not None and '<Picture' not in positive:positive='Edit <Picture 1>. '+positive
-   pos,latent=MiniMaxH3ImageConditioning.execute(clip,positive,width,height,vae,{'image_1':reference} if reference is not None else {}).result
+   pos,latent=MiniMaxH3ImageConditioning.execute(clip,positive,sample_w,sample_h,vae,{'image_1':reference} if reference is not None else {}).result
    neg=nodes.ConditioningZeroOut().zero_out(pos)[0]
   elif f=='Qwen 2.1':
    pos,neg,latent=qwen.TextEncodeQwenImage21.execute(clip,positive,negative,vae,0,{'image_1':reference} if reference is not None else {}).result
    if reference is None:
     samples=latent['samples']
-    latent=dict(latent,samples=samples.new_zeros((*samples.shape[:-2],height//16,width//16)))
+    latent=dict(latent,samples=samples.new_zeros((*samples.shape[:-2],sample_h//16,sample_w//16)))
   elif f in ('Qwen 2509','Qwen 2511'):
    pos,neg=[qwen.TextEncodeQwenImageEditPlus.execute(clip,x,vae,reference)[0] for x in (positive,negative)]
   elif typ=='moss_image':
@@ -466,12 +481,14 @@ class Render:
   r['encode_seconds']=round(sampled_at-encoded_at,3)
   if r['scheduler']=='flux2':
    from comfy_extras import nodes_custom_sampler as custom
-   sigmas=flux.Flux2Scheduler.execute(steps,width,height)[0]
+   sigmas=flux.Flux2Scheduler.execute(steps,sample_w,sample_h)[0]
    samples=custom.SamplerCustom.execute(model,True,seed,r['cfg'],pos,neg,comfy.samplers.sampler_object(r['sampler']),sigmas,latent)[0]
   else:samples=nodes.KSampler().sample(model,seed,steps,r['cfg'],r['sampler'],r['scheduler'],pos,neg,latent,1.)[0]
   decoded_at=time.perf_counter()
   r['sample_seconds']=round(decoded_at-sampled_at,3)
   img=nodes.VAEDecode().decode(vae,samples)[0]
+  if dx or dy:
+   img=img[:,top:top+height,left:left+width,:].contiguous()
   if not torch.isfinite(img).all() or not torch.isfinite(samples['samples']).all():raise ValueError('Invalid pixels or latents. Retry with the preset.')
   r['decode_seconds']=round(time.perf_counter()-decoded_at,3)
   r.update(positive=positive,negative=negative,seed=seed,width=width,height=height,steps=steps,seconds=round(time.perf_counter()-start,3))

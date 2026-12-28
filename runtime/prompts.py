@@ -2,6 +2,7 @@
 from pathlib import Path
 from .settings import ollama as ollama_settings, directory
 import random, json, http.client, re, math, hashlib, sys
+from .subjects import resolve, compatible, android_shell, ANDROID_NEGATIVE, filtered_style
 from .direction import choose,DIRECTIONS,LABELS
 try:
     import folder_paths
@@ -11,7 +12,7 @@ except ImportError:
 FAMILIES=['Flux 1D','Flux 1 Kontext','Flux 2 Klein 9B Base','Flux 2 Klein 9B','ZImageBase','ZImageTurbo','Qwen 2509','Qwen 2511','Qwen 2.1','Anima','Krea 2','MOSS Image Edit','MiniMax H3 Image','Illustrious','NoobAI','Pony']
 EDIT={'Flux 1 Kontext','Qwen 2509','Qwen 2511','MOSS Image Edit'}
 KLEIN={'Flux 2 Klein 9B Base','Flux 2 Klein 9B'}
-EDIT_CAPABLE=EDIT|KLEIN|{'MiniMax H3 Image','Qwen 2.1'}
+EDIT_CAPABLE=EDIT|KLEIN|{'MiniMax H3 Image','Qwen 2.1','Krea 2'}
 TAGS={'Illustrious','NoobAI','Pony'}
 RATIOS=['1:1','4:5','3:4','2:3','9:16','5:4','4:3','3:2','16:9','21:9']
 STYLES=['As written','Photography','Cinema','Ink and wash','Anime','Manga color','Oil painting','Graphic poster','Architecture','Product','Surprise me']
@@ -258,7 +259,9 @@ def extended_tags(parts,library,avoid,rand):
   if choices:result.append(rand('tags-'+key).choice(choices))
  return result
 
-def _result(family,seed,prompt,avoid,notes):
+def _result(family,seed,prompt,avoid,notes,subject):
+ if subject=='Android' and family!='MiniMax H3 Image':
+  avoid=', '.join(dict.fromkeys(x.strip() for x in (avoid+', '+ANDROID_NEGATIVE).split(',') if x.strip()))
  if family in ['Krea 2','ZImageTurbo','Flux 2 Klein 9B','Flux 1D','Flux 1 Kontext','Qwen 2.1','MiniMax H3 Image']:notes.append('CFG 1 may ignore negatives. Put important constraints in Keep.')
  if len(prompt)>1900:notes.insert(0,f'Long draft · {len(prompt):,} characters')
  return prompt,avoid.strip(),f"{family} | {seed} | "+' | '.join(notes)
@@ -296,11 +299,18 @@ def compose(family,idea,seed,style='As written',mode='Auto',variation='Subtle',l
  place,light,palette=[fill(v,k) for v,k in [(place,'place'),(light,'light'),(palette,'palette')]]
  directions=kw.get('directions') or {}
  generate=directions.get('auto_details')=='Generate'
- active=choose(seed,directions,avoid,kw.get('canvas_menus'))
- library=kw.get('style_prompt','').strip()
+ # Resolve after tags, fixed text and seeded wildcard expansion. A library
+ # may also arrive through a third-party string node or a shared branch.
+ subject=resolve(directions.get('subject'),idea,keep)
+ active=choose(seed,directions,avoid,kw.get('canvas_menus'),subject)
+ library=filtered_style(subject,kw.get('style_prompt','').strip())
  resolved=kw.get('resolved_direction')
+ if resolved is not None and directions.get('subject'):resolved['subject']=subject
+ skipped=[]
  if kw.get('canvas_menus'):
-  active={k:fill(v,k) for k,v in active.items()}
+  active={k:expanded for k,v in active.items() if compatible(subject,expanded:=fill(v,k),k)}
+  if subject!='Unrestricted':
+   skipped=[k for k in kw['canvas_menus'] if k not in active and directions.get(k) not in (None,'','Bypass','As written')]
   if resolved is not None:resolved.update(active)
   style=active.pop('style',style)
   # These are independent controls. Keep both explicit selections.
@@ -313,15 +323,22 @@ def compose(family,idea,seed,style='As written',mode='Auto',variation='Subtle',l
  custom=kw.get('detail','').strip()
  if '__' in custom:custom=fill(custom,'detail')
  if custom:active['detail']=custom
+ if subject=='Android':
+  shell=android_shell(' '.join([idea,keep,custom,active.get('character','')]))
+  active['android_shell']=shell
+  if resolved is not None:resolved['android_shell']=shell
  rich=length!='Compact'; tight=variation=='Subtle'; wide=variation=='Explore'
  if library:style='As written'
- if style=='Surprise me':style=rand('medium').choice(STYLES[1:-1])
+ if style=='Surprise me':
+  media=[v for v in STYLES[1:-1] if compatible(subject,v,'style')]
+  style=rand('medium').choice(media) if media else 'As written'
  if resolved is not None:
   if generate:resolved['auto_details']='Generate'
   if library or style!='As written':resolved['style']=library or style
   if custom:resolved['detail']=custom
  tag_output=family in TAGS or family=='Anima' and mode=='Tags'
  notes=[' · '.join(LABELS.get(k,k.title())+' = '+v for k,v in active.items())]if active else []
+ if skipped:notes.append('Skipped unavailable directions · '+', '.join(LABELS.get(k,k.replace('_',' ')) for k in skipped))
  # All modes, including tag and edit families, follow the words supplied.
  # Only Art Direction can explicitly opt into the generative composer below.
  if not generate:
@@ -331,7 +348,7 @@ def compose(family,idea,seed,style='As written',mode='Auto',variation='Subtle',l
   if avoid and any(re.search(r'(?<!\w)'+re.escape(v.strip())+r'(?!\w)',prompt,re.I) for v in avoid.split(',') if v.strip()):
    notes.append('Review avoid list against your locked text')
   notes.append('Seeded')
-  return _result(family,seed,prompt,avoid,notes)
+  return _result(family,seed,prompt,avoid,notes,subject)
 
  idea=idea.strip().strip(' .')
  if not idea:raise ValueError('Write a subject or a change before composing.')
@@ -350,9 +367,12 @@ def compose(family,idea,seed,style='As written',mode='Auto',variation='Subtle',l
  if use_scene:place=scene
  if not edit and not tight:
   if not light and not re.search('light|sunset|sunrise|noon|night|twilight|dusk|dawn|neon|shadow|flash|moon|dark',anchor,re.I):
-   light=rand('light').choice(DIRECTIONS['lighting'][2:]) if use_scene else rand('light').choice(['soft directional light','gentle rim lighting','low contrast, soft-edged shadows','a delicate transition from light into shade'])
+   lights=[v for v in DIRECTIONS['lighting'][2:] if compatible(subject,v,'lighting')]
+   light=rand('light').choice(lights) if use_scene and lights else rand('light').choice(['soft directional light','gentle rim lighting','low contrast, soft-edged shadows','a delicate transition from light into shade'])
    if re.search('lamp|window|studio',light,re.I):light='soft directional light'
-  if not palette and not fixed_color:palette=rand('palette').choice(DIRECTIONS['color'][2:])
+  if not palette and not fixed_color:
+   colors=[v for v in DIRECTIONS['color'][2:] if compatible(subject,v,'color')]
+   if colors:palette=rand('palette').choice(colors)
   elif not palette and fixed_color and wide and not re.search('monochrome|black and white|gr[ae]yscale',anchor,re.I):palette='subdued surrounding tones that preserve the specified colors'
   if palette and re.search('monochrome|gr[ae]yscale',palette,re.I) and 'monochrome' not in locked.lower() and 'grayscale' not in locked.lower() and 'greyscale' not in locked.lower() and style=='Manga color':palette='clean, separated local colors'
  scene_bits=[x for x in [place,light,palette] if x]
@@ -361,6 +381,7 @@ def compose(family,idea,seed,style='As written',mode='Auto',variation='Subtle',l
   try:extra=ollama(idea,family,seed,[keep,style]+scene_bits,avoid,edit);notes.append('Ollama local')
   except Exception as ex:notes.append('Seeded fallback ('+type(ex).__name__+')')
  else:notes.append('Seeded')
+ extra=[v for v in extra if compatible(subject,v)]
  look=MEDIA.get(style,style);view=rand('framing').choice(LAYOUT);finish=rand('finish').choice(FINISH)
  if re.search('monochrome|black and white|gr[ae]yscale',locked+' '+palette,re.I) and 'color' in finish:finish='Repeat a small shape near the focal point.'
  fixed_view=re.search(r'framing|close.up|wide shot|view|portrait|angle|composition|eye.level|overhead|aerial|silhouette|isometric|profile shot|full.body|macro|bird.s.eye',anchor,re.I)
@@ -416,4 +437,4 @@ def compose(family,idea,seed,style='As written',mode='Auto',variation='Subtle',l
   if conflict(prompt):
    if family in TAGS or family=='Anima' and mode=='Tags':prompt=', '.join(s for s in prompt.split(', ') if not conflict(s))
    else:prompt=' '.join(s for s in re.split(r'(?<=\.)\s+',prompt) if not conflict(s))
- return _result(family,seed,prompt,avoid,notes)
+ return _result(family,seed,prompt,avoid,notes,subject)

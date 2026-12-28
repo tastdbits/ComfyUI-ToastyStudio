@@ -5,6 +5,7 @@ import random
 import re
 import sys
 from .prompts import BASE
+from .subjects import compatible, filtered_style, resolve
 
 from .settings import directory
 ROOT=directory('krea_catalog', BASE/'libraries'/'t2i-krea-2-style-library')
@@ -33,7 +34,7 @@ def style_prompt(row):
     return ". ".join(part for part in (name, description) if part)
 
 
-def read_catalog():
+def read_catalog(subject='Unrestricted'):
     file = ROOT / 'data' / 'styles.json'
     try:
         data = json.loads(file.read_bytes())
@@ -48,6 +49,10 @@ def read_catalog():
             categories = row.get('categories',[])
             row['categories'] = [c for c in categories if isinstance(c,str) and c] if isinstance(categories,list) else []
             row['style_prompt'] = style_prompt(row)
+            if subject!='Unrestricted':
+                row['eligible']=eligible(row,subject)
+                if not row['eligible']:
+                    row['style_prompt']=filtered_style(subject,row['style_prompt'])
             valid.append(row)
         return {**data, 'styles':valid}
     except FileNotFoundError:
@@ -59,6 +64,49 @@ def read_catalog():
 
 def rows():
     return read_catalog()['styles']
+
+
+def link_subjects(graph):
+    """Pass a literal filter upstream without adding a cycle or changing the saved canvas.
+
+    The input is part of ComfyUI's cache key. A shared library with different
+    subjects stays neutral and each Idea filters its own copy after expansion.
+    """
+    from .canvas_text import source, text
+    subjects = {}
+    for node in graph.values():
+        if not isinstance(node, dict) or node.get('class_type') != 'XStudioPrompt':
+            continue
+        args = node.get('inputs') or {}
+        if args.get('mode') == 'Final prompt':
+            continue
+        art_id, art = source(graph, args.get('directions'), ('XStudioDirection',))
+        if not art_id:
+            continue
+        if args.get('wildcard_mode') in ('fixed', 'reproduce'):
+            idea = text(args.get('populated_text'))
+        else:
+            tags = args.get('tags_input')
+            _, converter = source(graph, tags, ('XStudioTagsToNaturalLanguage',))
+            idea = text(tags).strip() or text(converter.get('tags')).strip() or text(args.get('idea'))
+        subject = resolve(text(art.get('subject')), idea, text(args.get('keep')))
+        subjects.setdefault(art_id, set()).add(subject)
+    libraries = {}
+    for key, node in graph.items():
+        if not isinstance(node, dict) or node.get('class_type') != 'XStudioDirection':
+            continue
+        art = node.get('inputs') or {}
+        library, _ = source(graph, art.get('style_prompt'), ('XStudioKreaLibrary',))
+        if library:
+            choices = subjects.get(str(key), {resolve(text(art.get('subject')))})
+            libraries.setdefault(library, set()).update(choices)
+    for key, choices in libraries.items():
+        fields = graph[key]['inputs']
+        fields['studio_subject'] = next(iter(choices)) if len(choices) == 1 else 'Unrestricted'
+
+
+def eligible(row, subject):
+    return compatible(subject, row['style_prompt'])
 
 
 class KreaLibrary:
@@ -73,32 +121,40 @@ class KreaLibrary:
         catalog=rows()
         categories=sorted({c for v in catalog for c in v['categories']})
         return {'required':{'style':([NONE]+[v['name'] for v in catalog],)},
+                'hidden':{'studio_subject':('STRING',)},
                 'optional':{'randomize':('BOOLEAN',{'default':False,'display_name':'Randomize Category','tooltip':'Draw within the selected category each run. Bypass disables styling.'}),
                             'category':([ALL,*categories],{'default':ALL,'tooltip':'Filter the gallery and random choices. A fixed style stays unchanged.'}),
                             'randomize_all':('BOOLEAN',{'default':False,'display_name':'Randomize All','tooltip':'Draw from the whole library each run. Bypass disables styling.'})}}
 
     @classmethod
-    def IS_CHANGED(cls,style,randomize=False,category=ALL,randomize_all=False):
+    def IS_CHANGED(cls,style,randomize=False,category=ALL,randomize_all=False,studio_subject='Unrestricted'):
         if style in BYPASS:return NONE
         if randomize or randomize_all:return float('nan')
-        return next((v['style_prompt'] for v in rows() if v['name']==style),None)
+        return next((filtered_style(studio_subject,v['style_prompt']) for v in rows() if v['name']==style),None)
 
     @classmethod
     def VALIDATE_INPUTS(cls,style):
         # Accept the old literal in API workflows without listing it in the menu.
         return True if style in BYPASS or any(v['name']==style for v in rows()) else 'Select an installed Krea 2 style.'
 
-    def run(self,style,randomize=False,category=ALL,randomize_all=False):
+    def run(self,style,randomize=False,category=ALL,randomize_all=False,studio_subject='Unrestricted'):
         if style in BYPASS:return ('','')
+        subject=resolve(studio_subject)
         if randomize or randomize_all:
             catalog=[v for v in rows() if randomize_all or category==ALL or category in v['categories']]
             if not catalog:raise ValueError(f'No styles found for {category}. Check krea_catalog and data/styles.json or choose another category.')
+            catalog=[row for row in catalog if eligible(row,subject)]
+            if not catalog:
+                return {'ui':{'studio_subject':[subject],'style_skipped':[True]},'result':('','')}
             match=random.choice([row for row in catalog if row['name']!=style] or catalog)
             name=match['name']
-            return {'ui':{'selected_style':[name]},'result':(match['style_prompt'],name)}
+            ui={'selected_style':[name]}
+            if subject!='Unrestricted':ui['studio_subject']=[subject]
+            return {'ui':ui,'result':(match['style_prompt'],name)}
         match=next((v for v in rows() if v['name']==style),None)
         if not match:raise ValueError('Select an installed Krea 2 style.')
-        return (match['style_prompt'],style)
+        prompt=filtered_style(subject,match['style_prompt'])
+        return (prompt,style if prompt or subject=='Unrestricted' else '')
 
 
 def install():
@@ -119,6 +175,7 @@ def install():
         if not file.is_relative_to(ROOT.resolve()) or not file.is_file():raise web.HTTPNotFound()
         if asset == 'data/styles.json':
             import asyncio
-            return web.json_response(await asyncio.to_thread(read_catalog))
+            subject=resolve(getattr(request,'query',{}).get('subject'))
+            return web.json_response(await asyncio.to_thread(read_catalog,subject))
         return web.FileResponse(file)
     server.toasty_krea_gallery=True

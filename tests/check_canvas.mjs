@@ -2,7 +2,7 @@ import vm from "node:vm";
 import fs from "node:fs";
 import assert from "node:assert/strict";
 const web=process.argv[2]??"runtime/web";
-const {fields,old}=JSON.parse(fs.readFileSync(0,"utf8").split("\n")[0]);
+const {fields,old,subject}=JSON.parse(fs.readFileSync(0,"utf8").split("\n")[0]);
 const styles=[{name:"Alpha",categories:["Art"]},{name:"Beta",categories:["Art"]},{name:"Gamma",categories:["Photo"]}];
 const folders={folder:{root:"diffusion_models",names:["a","b"]}};
 const presets={
@@ -22,7 +22,7 @@ for(const file of ["directions","style_library","checkpoint_sweep","create_defau
     const mod=new vm.SourceTextModule(fs.readFileSync(web+"/"+file+".js","utf8"),{context});
     await mod.link(spec=>deps[spec.split("/").pop().split(".")[0]]);await mod.evaluate();
 }
-const def=(name,req)=>({name,input:{required:req}});
+const def=(name,req)=>({name,input:{required:req,optional:name==="XStudioDirection"?{subject}:{}}});
 for(const ext of extensions){
     for(const data of [def("XStudioCanvasRender",{}),def("XStudioCheckpointSweep",{base_folder:[["folder"],{studio_folders:folders}]}),def("XStudioDirection",Object.fromEntries(fields.map(k=>[k,[["Bypass","Vary"]]])))])
         await ext.beforeRegisterNodeDef?.(class{},data);
@@ -38,6 +38,18 @@ assert.equal(prompt.inputs[0].name,"tags_input");assert.equal(prompt.inputs[0].l
 assert.equal(lib.widgets_values[0],"Bypass");
 assert.equal(g.links[0][4],fields.indexOf("weather"));assert.equal(g.links[1].target_slot,fields.indexOf("weather"));
 fields.forEach((k,i)=>assert.equal(dir.widgets_values[i],k==="style"?"Bypass":k+"-value"));
+assert.deepEqual(Array.from(dir.widgets_values.slice(-2)),["Bypass","Auto"]);
+assert.deepEqual(Array.from(dir.inputs.slice(-2),i=>i.name),["auto_details","subject"]);
+const prior={id:11,type:"XStudioDirection",properties:{studio_direction_order:2},size:[435,560],
+    widgets_values:[...fields.map(k=>k+"-value"),"Generate"],inputs:[{name:"style_prompt",link:44}]};
+const linked={nodes:[prior],links:[[44,15,0,11,0,"STRING"]]};
+for(let i=0;i<2;i++)mod("SharedArtDirection").beforeConfigureGraph(linked);
+assert.deepEqual(Array.from(prior.widgets_values),[...fields.map(k=>k+"-value"),"Generate","Auto"]);
+assert.equal(linked.links[0][4],0);
+assert.equal(prior.size[1],584);
+prior.widgets_values[fields.length+1]="Android";
+mod("SharedArtDirection").beforeConfigureGraph(linked);
+assert.equal(prior.widgets_values.at(-1),"Android");
 const widgets=obj=>Object.entries(obj).map(([name,value])=>({name,value,options:{}}));
 function addWidget(type,name,value,callback,options={}){const w={type,name,value,callback,options};this.widgets.push(w);return w;}
 const w=(node,key)=>node.widgets.find(w=>w.name===key);
@@ -56,6 +68,27 @@ krea.inputs=[{name:"randomize",link:1}];
 all.value=true;all.callback(true);assert.equal(category.value,true);
 w(krea,"style").value="Bypass";w(krea,"randomize").value=true;
 krea.onExecuted({selected_style:["Beta"]});assert.equal(w(krea,"style").value,"Bypass");
+const originalFetch=api.fetchApi;
+const artNode={type:dir.type,widgets:widgets({subject:"Animal"}),inputs:[{name:"style_prompt",link:44}],getInputNode:()=>krea};
+mod("SharedArtDirection").nodeCreated(artNode);
+krea.getOutputNodes=()=>[artNode];
+api.fetchApi=async url=>url.includes("?subject=Animal")?
+    {ok:true,json:async()=>({styles:styles.map(s=>({...s,eligible:s.name!=="Beta"}))})}:originalFetch(url);
+await krea.studioRefreshStyles();
+assert.deepEqual(Array.from(w(krea,"style").options.values),["Bypass","Alpha","Gamma"]);
+assert.equal(w(krea,"style").value,"Bypass");
+w(artNode,"subject").value="Auto";
+const sampleIdea={type:"XStudioPrompt",widgets:widgets({idea:"Harbor with a black cat, no people",keep:"",mode:"Create"})};
+artNode.getOutputNodes=()=>[sampleIdea];
+await krea.studioRefreshStyles();
+assert.deepEqual(Array.from(w(krea,"style").options.values),["Bypass","Alpha","Gamma"]);
+w(sampleIdea,"idea").value="A woman walking a dog";
+await krea.studioRefreshStyles();
+assert.deepEqual(Array.from(w(krea,"style").options.values),["Bypass","Alpha","Beta","Gamma"]);
+w(artNode,"subject").value="Unrestricted";
+await krea.studioRefreshStyles();
+assert.deepEqual(Array.from(w(krea,"style").options.values),["Bypass","Alpha","Beta","Gamma"]);
+api.fetchApi=originalFetch;
 
 const size=mod("ResolutionReadout");
 size.beforeRegisterNodeDef(null,{name:"XStudioResolution",input:{optional:{
@@ -79,7 +112,13 @@ assert.equal(res.inputs[0].label,"basemodel");assert.equal(res.inputs[0].name,"f
 assert.match(readout.textContent,/816 × 656/);
 res.inputs[0].link=2;res.onDrawForeground();assert.match(readout.textContent,/832 × 640/);
 w(res,"size_mode").value="Width + height";res.onDrawForeground();
-assert.match(readout.textContent,/multiples of 32/);
+assert.match(readout.textContent,/multiples of 8/);
+w(res,"multiple_of").value="Auto";w(res,"width").value=1665;w(res,"height").value=1025;
+res.onDrawForeground();
+assert.ok(readout.textContent.startsWith("1665") && readout.textContent.includes("1025"));
+assert.equal(w(res,"width").options.step2,1);assert.equal(w(res,"height").options.step2,1);
+w(res,"multiple_of").value="16";res.onDrawForeground();assert.match(readout.textContent,/multiples of 16/);
+w(res,"multiple_of").value="1";res.onDrawForeground();assert.ok(readout.textContent.startsWith("1665"));
 graph.getNodeById=()=>res;
 listeners.executed({detail:{output:{studio_size:["Measured"]}}});
 assert.equal(readout.textContent,"Measured");

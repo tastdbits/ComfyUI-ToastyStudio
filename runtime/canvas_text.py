@@ -10,7 +10,7 @@ EMPTY = 'Bypass. No additional art direction.'
 
 def describe(values):
     # A library descriptor can span many lines. Show shorter controls first.
-    keys = [k for k in (*FIELDS, 'detail', 'auto_details') if k != 'style'] + ['style']
+    keys = [k for k in ('subject', 'android_shell', *FIELDS, 'detail', 'auto_details') if k != 'style'] + ['style']
     return '\n'.join(LABELS.get(k, k.replace('_', ' ').capitalize()) + ' — ' + values[k]
                      for k in keys if values.get(k)) or EMPTY
 
@@ -61,7 +61,7 @@ def text(value):
 def choices(inputs, art):
     """Store the editable instructions separately from the resulting text."""
     fields = split_framing(inputs) if isinstance(inputs, dict) else {}
-    return dict(values={k: fields[k] for k in (*FIELDS, 'detail', 'auto_details') if isinstance(fields.get(k), str)},
+    return dict(values={k: fields[k] for k in ('subject', *FIELDS, 'detail', 'auto_details') if isinstance(fields.get(k), str)},
                 art=text(art))
 
 

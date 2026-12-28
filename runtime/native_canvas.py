@@ -16,12 +16,17 @@ def minimum_grid(family):
 
 
 def checked_size(family, width, height):
-    step = minimum_grid(family)
-    if width % step or height % step:
-        raise ValueError(f'Use width and height divisible by {step} for {family}, or choose Aspect + MP.')
+    if family not in PRESETS:
+        raise ValueError('Choose a supported Studio base model.')
     if not (64 <= width <= 4096 and 64 <= height <= 4096 and width * height < 4500000):
         raise ValueError('Use sides from 64 to 4096 px and a total under 4.5 MP.')
     return width, height
+
+
+def sampling_size(family, width, height):
+    """Align only the internal canvas. Anima handles patch padding on its 8 px latent grid."""
+    step = 8 if family == 'Anima' else minimum_grid(family)
+    return width + (-width % step), height + (-height % step)
 
 
 class Resolution:
@@ -34,7 +39,7 @@ class Resolution:
 
     @classmethod
     def INPUT_TYPES(cls):
-        side = ('INT',dict(default=1024,min=1,max=16384,step=1,tooltip='Exact pixels in Width + height. Studio validates the selected model grid.'))
+        side = ('INT',dict(default=1024,min=1,max=16384,step=1,tooltip='Exact output pixels in Width + height. Auto accepts any whole pixel count within the size limits.'))
         grids = {name:[minimum_grid(name),automatic_grid(name)] for name in PRESETS}
         return {'required':dict(
             size_mode=(['Aspect + MP','Width + height','Source aspect','Source size'],dict(
@@ -46,7 +51,7 @@ class Resolution:
                 family=('STRING',dict(forceInput=True,tooltip='Connect basemodel from Idea for Studio sizing rules. Leave empty for general use.')),
                 reference=('IMAGE',dict(tooltip='Connect an IMAGE for Source aspect or Source size. This measures the image. To edit it, also connect it to Render.')),
                 multiple_of=(['Auto','1','8','16','32','64'],dict(default='Auto',studio_grids=grids,
-                    tooltip='Auto uses the connected base model. Without one, automatic ratios use 8 px and exact sizes keep every pixel. Studio minimums still apply.')))}
+                    tooltip='Width + height accepts any pixel size on Auto or 1. Select 8, 16, 32 or 64 to require that multiple. Aspect and source modes use the model grid when connected.')))}
 
     def execute(self, **inputs):
         result = self.run(**inputs)
@@ -55,7 +60,8 @@ class Resolution:
     def run(self,family=None,size_mode='Aspect + MP',aspect='1:1',megapixels=1.,width=1024,height=1024,
             reference=None,multiple_of='Auto'):
         automatic = size_mode in ('Aspect + MP','Source aspect')
-        minimum = minimum_grid(family) if family else 1
+        # Manual dimensions describe the final image. Only an explicit grid constrains them.
+        minimum = minimum_grid(family) if family and size_mode != 'Width + height' else 1
         step = automatic_grid(family) if automatic else minimum
         if multiple_of != 'Auto':
             step = max(minimum, int(multiple_of))

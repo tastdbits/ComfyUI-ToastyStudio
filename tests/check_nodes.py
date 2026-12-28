@@ -103,6 +103,19 @@ with tempfile.TemporaryDirectory() as tmp:
                 size=t.Size().run(family,ratio,mp)
                 assert size==t.Resolution().run(family,'Aspect + MP',ratio,mp,0,0)[:2]
     with rejects('reference image'): t.Resolution().run('Pony','Source aspect','1:1',1,0,0)
+    # Manual pixels and stored sizes are independent of a model's sampling grid.
+    picker=t.Resolution()
+    for family in t.FAMILIES:
+        for grid in ('Auto','1'):
+            manual=picker.execute(family=family,size_mode='Width + height',width=1665,height=1025,multiple_of=grid)
+            assert manual['result'][:2]==(1665,1025) and '1665' in manual['ui']['studio_size'][0]
+    assert picker.run('Anima','Width + height',width=1368,height=768)[:2]==(1368,768)
+    assert t.native_canvas.sampling_size('Anima',1368,768)==(1368,768)
+    assert picker.run('Qwen 2.1','Width + height',width=1368,height=768,multiple_of='8')[:2]==(1368,768)
+    with rejects('divisible by 16'):
+        picker.run('Anima','Width + height',width=1368,height=768,multiple_of='16')
+    with rejects('4.5 MP'): picker.run('Anima','Width + height',width=2501,height=1801)
+    with rejects('4096'): picker.run('Anima','Width + height',width=4097,height=513)
     res=t.Resolution()
     ref=NS(shape=(1,652,820,3))
     assert res.run(size_mode='Source size',reference=ref)[:2]==(820,652)
@@ -113,7 +126,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert res.run(size_mode='Source aspect',reference=ref)[:2]==t.dimensions(None,'820:652',1,8)
     assert res.run(size_mode='Width + height',width=6001,height=512)[:2]==(6001,512)
     assert res.run('Qwen 2.1','Source size',reference=ref,multiple_of='1')[:2]==(832,640)
-    with rejects('divisible by 32'): res.run('Qwen 2.1','Width + height',width=820)
     with rejects('4.5 MP'): res.run('Pony','Width + height',width=4096,height=2048)
     with rejects('16384'): res.run(size_mode='Source size',reference=NS(shape=(1,1,20000,3)))
     def load_gguf():
@@ -149,6 +161,68 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [row['name'] for row in json.loads(rec)['loras']]==['ink','blue','red'] and len(a['loras'])==1
     canvas,details=t.CanvasRender().run(model,clip,'vae','Pony','boat','rain',512,512,8,20,4,'euler','simple','Auto')
     assert canvas is img and json.loads(details)['steps']==20
+    # Check both the internal latent and final crop for off-grid dimensions.
+    from unittest.mock import MagicMock
+    decoded=MagicMock()
+    latent_node=MagicMock()
+    latent_node.generate.return_value=({'samples':'empty'},)
+    with patch.object(nodes,'EmptyLatentImage',return_value=latent_node), patch.object(
+            nodes,'VAEDecode',return_value=NS(decode=lambda *args:(decoded,))):
+        odd,meta=t.CanvasRender().run(model,clip,'vae','Anima','boat','rain',1665,1025,8,20,4,'euler','simple','Auto')
+    latent_node.generate.assert_called_once_with(1672,1032,1)
+    decoded.__getitem__.assert_called_once_with((slice(None),slice(3,1028),slice(3,1668),slice(None)))
+    assert odd is decoded.__getitem__.return_value.contiguous.return_value
+    assert (json.loads(meta)['width'],json.loads(meta)['height'])==(1665,1025)
+
+    # Krea 2 is available in both menus. Only Edit needs the native Krea encoder.
+    choices=t.create_defaults.catalog()
+    for menu in (choices,choices['edit']):
+        assert menu['families']['Krea 2']['type']=='krea2'
+        assert menu['models']['Krea 2/nested/demo.gguf']['family']=='Krea 2'
+    class Pixels:
+        def __init__(self,width,height):
+            self.shape=(1,height,width,3)
+        def movedim(self,*args):return self
+        def __getitem__(self,key):return self
+    ref=Pixels(1024,512)
+    latent=NS(ndim=5,shape=(1,16,1,64,128))
+    vae=NS(encode=MagicMock(return_value=latent))
+    def resize(pixels,width,height,method,crop):
+        if method=='lanczos':
+            assert pixels is ref and (width,height,crop)==(1024,512,'center')
+            return ref
+        assert (width,height,method,crop)==(768,384,'area','disabled')
+        return Pixels(width,height)
+    def tokenize(text,images,skip_template):
+        assert skip_template and text.startswith('user <|vision_start|><|image_pad|><|vision_end|>')
+        assert len(images)==1 and images[0].shape==(1,384,768,3)
+        return text
+    encoder=NS(tokenize=tokenize,encode_from_tokens_scheduled=lambda tokens:tokens)
+    sampler=MagicMock()
+    sampler.sample.return_value=({'samples':'sampled'},)
+    def krea(cfg,source):
+        _,meta=t.CanvasRender().run(model,encoder,vae,'Krea 2','boat','rain',1024,512,8,8,cfg,
+                                    'euler','simple','Auto',reference=source)
+        return json.loads(meta),sampler.sample.call_args.args[6:8]
+    with patch.object(nodes,'KSampler',return_value=sampler), \
+         patch.object(nodes,'ConditioningZeroOut',return_value=NS(zero_out=lambda cond:('zero',)),create=True), \
+         patch.object(comfy.utils,'common_upscale',resize,create=True), \
+         patch.dict(sys.modules,{'node_helpers':NS(conditioning_set_values=lambda cond,values:(cond,values)),
+                                 'comfy.text_encoders.krea2':None}):
+        meta,pair=krea(3,None)
+        assert meta['mode']=='Create' and 'reference_method' not in meta and pair==('boat','rain')
+        vae.encode.assert_not_called()
+        with rejects('native Krea 2'):krea(1,ref)
+        sys.modules['comfy.text_encoders.krea2']=NS(KREA2_TEMPLATE='user {}')
+        for cfg in (1,3):
+            meta,(pos,neg)=krea(cfg,ref)
+            assert meta['mode']=='Edit' and 'indexed' in meta['reference_method']
+            vae.encode.assert_called_with(ref)
+            assert pos[0].endswith('boat') and (neg[0]=='zero' if cfg==1 else neg[0].endswith('rain'))
+            assert pos[1]==neg[1]==dict(reference_latents=[latent],reference_latents_method='index')
+        for shape in ((1,4,64,128),(1,16,2,64,128),(1,48,1,64,128)):
+            vae.encode.return_value=NS(ndim=len(shape),shape=shape)
+            with rejects('single-frame Wan VAE'):krea(1,ref)
     with rejects('record'):t.Save().run(img,'{}')
     t.Save().run(img,record,output_path='General/test')
     assert saved[0][0].startswith('General/test/') and saved[0][1]['studio']['positive']=='boat'
@@ -159,4 +233,4 @@ with tempfile.TemporaryDirectory() as tmp:
     t.settings.SETTINGS['extend_savers']=True
     t.activate('XStudioSave')
     assert len(server.app.on_startup)==1
-    print('Passed all 16 node behavior checks, 480 size combinations, isolated routes and two simulated render paths.')
+    print('Passed all 16 node behavior checks, 480 size combinations, isolated routes and simulated renders including Krea 2 edits.')

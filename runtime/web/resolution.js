@@ -67,7 +67,8 @@ function preview(node, last) {
     if (dynamic) return show("Run to read connected values");
     if (fromImage && !source) return show("Connect a reference image",true);
     if (fromImage && !(sourceW && sourceH)) return show("Run to measure the reference image");
-    const [min,auto] = grids[base] ?? [1,8];
+    const [modelStep,auto] = grids[base] ?? [1,8];
+    const min = mode === "Width + height" ? 1 : modelStep;
     const step = grid === "Auto" ? (automatic ? auto : min) : Math.max(min,Number(grid));
     if (automatic) {
         const [a,b] = fromImage ? [sourceW,sourceH] : ratio.split(":").map(Number);

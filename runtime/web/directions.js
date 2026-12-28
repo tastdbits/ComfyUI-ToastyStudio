@@ -7,7 +7,7 @@ const type = "XStudioDirection";
 const previousFields=["style","place","palette","scene","environment","character","pose","expression","wardrobe","weather","lighting","color","framing","aesthetic","detail"];
 const labels={clothing_male:"clothing (male)",clothing_female:"clothing (female)",style_position:"style_position",format:"format",
     framing_classic:"framing_classic",framing_new:"framing_new"};
-let directionFields=[];
+let directionFields=[], hasSubject=false;
 let newFrames=new Set();
 function updateDirection(node,links){
     if(!directionFields.includes("clothing_male")||!Array.isArray(node.widgets_values))return;
@@ -91,6 +91,8 @@ async function sync() {
         const inputs = (await response.json())[type]?.input?.required;
         if (!inputs) return;
         for (const node of directionNodes()) {
+            const slot=node.inputs?.findIndex(i=>i.name==="style_prompt");
+            if(slot>=0)node.getInputNode?.(slot)?.studioRefreshStyles?.();
             let changed = false;
             for (const w of node.widgets ?? []) {
                 const spec = inputs[w.name];
@@ -137,7 +139,27 @@ function upgrade(graph) {
         if(!node.inputs?.some(i=>i.link!=null))node.inputs=[{name:"style_prompt",type:"STRING",link:null,shape:7}];
     }
     for(const node of graph.nodes) {
-        if(node.type===type)updateDirection(node,graph.links);
+        if(node.type===type){
+            updateDirection(node,graph.links);
+            // Subject is appended after auto_details. Preserve existing slots and links.
+            const values=node.widgets_values;
+            if(hasSubject && Array.isArray(values) && values.length>=directionFields.length){
+                const named=node.widgets_values_named;
+                const hasSlots=node.inputs?.some(i=>i.widget);
+                for(const [name,index,fallback] of [["auto_details",directionFields.length,"Bypass"],
+                                                    ["subject",directionFields.length+1,"Auto"]]){
+                    if(values.length===index){
+                        values.push(named?.[name]??fallback);
+                        if(name==="subject" && node.size)node.size[1]+=24;
+                    }
+                    if(named)named[name]=values[index];
+                    if(hasSlots&&!node.inputs.some(i=>i.name===name)){
+                        node.inputs.push({name,localized_name:name==="subject"?"Subject":name,
+                            shape:7,type:"COMBO",widget:{name},link:null});
+                    }
+                }
+            }
+        }
         if(node.type==="XStudioPrompt"){
             for(const input of node.inputs??[]){
                 if(input.name!=="converted_idea")continue;
@@ -214,6 +236,7 @@ app.registerExtension({
         if(data.name===type){
             // A frontend refresh can precede a backend restart. Both use named API inputs.
             explicitDetails=!!data.input.optional?.auto_details;
+            hasSubject=!!data.input.optional?.subject;
             const required=data.input.required;
             if(required.style_position){
                 data.input.required={style_position:required.style_position,...required};
@@ -238,6 +261,16 @@ app.registerExtension({
         if (node.comfyClass === type || node.type === type) {
             (node.properties??={}).studio_direction_order=2;
             for(const w of node.widgets??[])if(labels[w.name])w.label=labels[w.name];
+            const subject=node.widgets?.find(w=>w.name==="subject");
+            if(subject){
+                const previous=subject.callback;
+                subject.callback=function(...args){
+                    const result=previous?.apply(this,args);
+                    const slot=node.inputs?.findIndex(i=>i.name==="style_prompt");
+                    if(slot>=0)node.getInputNode?.(slot)?.studioRefreshStyles?.();
+                    return result;
+                };
+            }
             schedule();
         }
     },

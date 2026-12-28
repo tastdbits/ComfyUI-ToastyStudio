@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as tmp,patch.object(menus,'WILDCARDS',Path(tm
     inputs['mode']='Final prompt'
     replay.prepare_final_prompt(payload)
     assert 'tags_input' not in inputs
-    print(json.dumps(dict(old=old,fields=list(schema))))
+    print(json.dumps(dict(old=old,fields=list(schema),subject=t.Direction.INPUT_TYPES()['optional']['subject'])))
 with patch.object(defaults,'weights',return_value=NS(families={'Pony':(['Pony\\a'],[])},resolve=lambda k,n:n)),patch.object(defaults,'PRESETS',{'Pony':None}),patch.object(defaults,'info',return_value=dict(type='checkpoint',encoder='',vae='',steps=24,cfg=4,sampler='euler',scheduler='normal')),patch.object(defaults,'read_defaults',return_value={('Pony','Pony/a'):{'steps':10},('Pony','other\\b'):{'steps':8,'cfg':1,'sampler':'ddim','scheduler':'simple'}}):
     data=defaults.catalog()['models']
     assert data['Pony/a']['steps']==10 and data['other/b']['steps']==8 and data['other/b']['sampler']=='ddim'
